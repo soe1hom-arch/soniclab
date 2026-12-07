@@ -24,45 +24,40 @@ constexpr float kTwoPi = 6.28318530717958647692f;
 
 constexpr int kDelayBufferSize = 8192;
 
-constexpr float kTargetIrRms = 0.30f;
-constexpr float kMaxDelaySeconds = 0.010f;
-constexpr float kAngleChangeThreshold = 0.15f;
+// Gain HRTF konservatif agar tidak pecah.
+constexpr float kTargetIrRms = 0.22f;
 
 constexpr float kDefaultDryGain = 0.78f;
 constexpr float kDefaultHrtfWetGain = 0.22f;
-constexpr float kDefaultReverbWetGain = 0.22f;
 
-constexpr float kOrbitRateHz = 0.09f;
+// Reverb dikirim dari sinyal spasial, bukan input mentah.
+constexpr float kReverbSendGain = 0.10f;
+constexpr float kReverbWetScale = 0.55f;
+constexpr float kReverbFeedback = 0.55f;
+constexpr float kReverbDamping = 0.45f;
 
-constexpr float kElevationDepthDegrees = 26.0f;
-constexpr float kElevationPeriodSeconds = 8.5f;
+constexpr float kMaxDelaySeconds = 0.010f;
+constexpr float kAngleChangeThreshold = 0.15f;
 
-constexpr float kBaseDistanceMeters = 1.05f;
-constexpr float kDistanceDepthMeters = 0.12f;
-constexpr float kDistancePeriodSeconds = 13.0f;
+// Sekitar 9 detik per putaran penuh, mendekati 8D YouTube.
+constexpr float kOrbitRateHz = 0.11f;
 
-constexpr float kAutoPanDepth = 0.0f;
+constexpr float kElevationDepthDegrees = 15.0f;
+constexpr float kElevationPeriodSeconds = 9.0f;
 
-struct CombFilter {
-    std::vector<float> buffer;
+constexpr float kBaseDistanceMeters = 1.00f;
+constexpr float kDistanceDepthMeters = 0.15f;
+constexpr float kDistancePeriodSeconds = 12.0f;
+
+// Bass di bawah 120 Hz tetap mono dan di tengah.
+constexpr float kBassSplitFrequency = 120.0f;
+
+struct SimpleReverb {
+    std::vector<float> left;
+    std::vector<float> right;
     int write = 0;
-    float feedback = 0.0f;
-    float dampState = 0.0f;
-    float damping = 0.0f;
-};
-
-struct AllpassFilter {
-    std::vector<float> buffer;
-    int write = 0;
-    float feedback = 0.0f;
-};
-
-struct RoomReverb {
-    CombFilter combL[4];
-    CombFilter combR[4];
-
-    AllpassFilter allpassL[2];
-    AllpassFilter allpassR[2];
+    float dampStateL = 0.0f;
+    float dampStateR = 0.0f;
 };
 
 struct BinauralEngine {
@@ -97,9 +92,11 @@ struct BinauralEngine {
     float dryGain = kDefaultDryGain;
     float hrtfWetGain = kDefaultHrtfWetGain;
 
+    float bassState = 0.0f;
+
     float orbitTime = 0.0f;
 
-    RoomReverb reverb;
+    SimpleReverb reverb;
 };
 
 BinauralEngine *asEngine(jlong handle) {
@@ -262,136 +259,75 @@ bool updateFilter(
     return true;
 }
 
-void initComb(
-    CombFilter &comb,
-    int sampleRate,
-    float delaySeconds,
-    float feedback,
-    float damping
-) {
-    const int length = std::max(
-        32,
-        static_cast<int>(delaySeconds * sampleRate)
-    );
-
-    comb.buffer.assign(length, 0.0f);
-    comb.write = 0;
-    comb.feedback = feedback;
-    comb.damping = damping;
-    comb.dampState = 0.0f;
-}
-
-void initAllpass(
-    AllpassFilter &allpass,
-    int sampleRate,
-    float delaySeconds,
-    float feedback
-) {
-    const int length = std::max(
-        16,
-        static_cast<int>(delaySeconds * sampleRate)
-    );
-
-    allpass.buffer.assign(length, 0.0f);
-    allpass.write = 0;
-    allpass.feedback = feedback;
-}
-
 void initReverb(
     BinauralEngine &engine,
     int sampleRate
 ) {
-    const float combDelays[4] = {
-        0.0297f,
-        0.0371f,
-        0.0411f,
-        0.0437f
-    };
+    const int delayL = std::max(
+        64,
+        static_cast<int>(0.083f * sampleRate)
+    );
 
-    const float allpassDelays[2] = {
-        0.0051f,
-        0.0017f
-    };
+    const int delayR = std::max(
+        64,
+        static_cast<int>(0.121f * sampleRate)
+    );
 
-    for (int i = 0; i < 4; ++i) {
-        initComb(
-            engine.reverb.combL[i],
-            sampleRate,
-            combDelays[i],
-            0.66f,
-            0.38f
-        );
-
-        initComb(
-            engine.reverb.combR[i],
-            sampleRate,
-            combDelays[i] * 1.037f,
-            0.66f,
-            0.38f
-        );
-    }
-
-    for (int i = 0; i < 2; ++i) {
-        initAllpass(
-            engine.reverb.allpassL[i],
-            sampleRate,
-            allpassDelays[i],
-            0.58f
-        );
-
-        initAllpass(
-            engine.reverb.allpassR[i],
-            sampleRate,
-            allpassDelays[i] * 1.043f,
-            0.58f
-        );
-    }
+    engine.reverb.left.assign(delayL, 0.0f);
+    engine.reverb.right.assign(delayR, 0.0f);
+    engine.reverb.write = 0;
+    engine.reverb.dampStateL = 0.0f;
+    engine.reverb.dampStateR = 0.0f;
 }
 
 float processComb(
-    CombFilter &comb,
-    float input
+    std::vector<float> &buffer,
+    int &write,
+    float input,
+    float feedback,
+    float damping,
+    float &dampState
 ) {
-    const int size = static_cast<int>(comb.buffer.size());
-    const int readIndex = (comb.write + size - 1) % size;
+    const int size = static_cast<int>(buffer.size());
+    const int readIndex = (write + size - 1) % size;
 
-    const float delayed = comb.buffer[readIndex];
+    const float delayed = buffer[readIndex];
 
-    comb.dampState =
-        comb.dampState * (1.0f - comb.damping) +
-        delayed * comb.damping;
+    dampState =
+        dampState * (1.0f - damping) +
+        delayed * damping;
 
     const float output = delayed;
     const float feedbackInput =
-        input + comb.dampState * comb.feedback;
+        input + dampState * feedback;
 
-    comb.buffer[comb.write] = feedbackInput;
-    comb.write = (comb.write + 1) % size;
+    buffer[write] = feedbackInput;
+    write = (write + 1) % size;
 
     return output;
 }
 
 float processAllpass(
-    AllpassFilter &allpass,
-    float input
+    std::vector<float> &buffer,
+    int &write,
+    float input,
+    float feedback
 ) {
-    const int size = static_cast<int>(allpass.buffer.size());
-    const int readIndex = (allpass.write + size - 1) % size;
+    const int size = static_cast<int>(buffer.size());
+    const int readIndex = (write + size - 1) % size;
 
-    const float delayed = allpass.buffer[readIndex];
+    const float delayed = buffer[readIndex];
     const float output = -input + delayed;
 
-    allpass.buffer[allpass.write] =
-        input + delayed * allpass.feedback;
-
-    allpass.write = (allpass.write + 1) % size;
+    buffer[write] = input + delayed * feedback;
+    write = (write + 1) % size;
 
     return output;
 }
 
 void processReverb(
     BinauralEngine &engine,
-    float input,
+    float spatialInput,
     float reverbWet,
     float &left,
     float &right
@@ -399,24 +335,50 @@ void processReverb(
     float sumL = 0.0f;
     float sumR = 0.0f;
 
-    for (int i = 0; i < 4; ++i) {
-        sumL += processComb(engine.reverb.combL[i], input);
-        sumR += processComb(engine.reverb.combR[i], input);
-    }
+    const float reverbInput = spatialInput * kReverbSendGain;
 
-    sumL *= 0.18f;
-    sumR *= 0.18f;
+    // Dua delay line yang cukup untuk kesan ruang ringan.
+    sumL += processComb(
+        engine.reverb.left,
+        engine.reverb.write,
+        reverbInput,
+        kReverbFeedback,
+        kReverbDamping,
+        engine.reverb.dampStateL
+    );
 
-    for (int i = 0; i < 2; ++i) {
-        sumL = processAllpass(engine.reverb.allpassL[i], sumL);
-        sumR = processAllpass(engine.reverb.allpassR[i], sumR);
-    }
+    sumR += processComb(
+        engine.reverb.right,
+        engine.reverb.write,
+        reverbInput,
+        kReverbFeedback,
+        kReverbDamping,
+        engine.reverb.dampStateR
+    );
+
+    sumL *= 0.5f;
+    sumR *= 0.5f;
+
+    // Allpass sederhana agar tail tidak terlalu metallic.
+    sumL = processAllpass(
+        engine.reverb.left,
+        engine.reverb.write,
+        sumL,
+        0.45f
+    );
+
+    sumR = processAllpass(
+        engine.reverb.right,
+        engine.reverb.write,
+        sumR,
+        0.45f
+    );
 
     const float crossL = sumL * 0.70f + sumR * 0.30f;
     const float crossR = sumR * 0.70f + sumL * 0.30f;
 
-    left += crossL * reverbWet;
-    right += crossR * reverbWet;
+    left += crossL * reverbWet * kReverbWetScale;
+    right += crossR * reverbWet * kReverbWetScale;
 }
 
 float softLimit(float value) {
@@ -424,10 +386,17 @@ float softLimit(float value) {
         return 0.0f;
     }
 
-    const float limited = std::tanh(value * 0.80f) /
-        std::tanh(0.80f);
+    const float absValue = std::fabs(value);
 
-    return std::clamp(limited, -0.98f, 0.98f);
+    if (absValue <= 0.90f) {
+        return value;
+    }
+
+    const float excess = absValue - 0.90f;
+    const float limitedExcess = excess / (1.0f + excess * 6.0f);
+    const float limited = 0.90f + limitedExcess;
+
+    return value < 0.0f ? -limited : limited;
 }
 
 void processOne(
@@ -438,7 +407,21 @@ void processOne(
     float &left,
     float &right
 ) {
-    engine.history[engine.historyWrite] = input;
+    // Pisahkan bass agar tetap mono dan tidak ikut berputar.
+    const float bassCoefficient = std::clamp(
+        kTwoPi * kBassSplitFrequency /
+        static_cast<float>(engine.sampleRate),
+        0.0f,
+        1.0f
+    );
+
+    engine.bassState +=
+        bassCoefficient * (input - engine.bassState);
+
+    const float bass = engine.bassState;
+    const float midHigh = input - bass;
+
+    engine.history[engine.historyWrite] = midHigh;
 
     if (engine.filterTransitionRemaining > 0) {
         engine.filterRamp = 1.0f /
@@ -493,28 +476,33 @@ void processOne(
         engine.delayRightSamples
     );
 
+    // Equal-power panning.
+    const float pan = std::sin(orbitPhase);
+
+    const float leftPanGain =
+        std::cos((pan + 1.0f) * 0.25f * kPi);
+
+    const float rightPanGain =
+        std::sin((pan + 1.0f) * 0.25f * kPi);
+
+    hrtfLeft *= leftPanGain;
+    hrtfRight *= rightPanGain;
+
+    // Dry tetap mono agar vokal tetap jelas.
     left = engine.dryGain * input +
            engine.hrtfWetGain * hrtfLeft;
 
     right = engine.dryGain * input +
             engine.hrtfWetGain * hrtfRight;
 
-    if (kAutoPanDepth > 0.0f) {
-        const float pan = std::sin(orbitPhase) * kAutoPanDepth;
+    // Bass mono kembali ke tengah.
+    left += bass * 0.5f;
+    right += bass * 0.5f;
 
-        const float leftPanGain =
-            std::cos((pan + 1.0f) * 0.25f * kPi);
-
-        const float rightPanGain =
-            std::sin((pan + 1.0f) * 0.25f * kPi);
-
-        left *= leftPanGain;
-        right *= rightPanGain;
-    }
-
+    // Reverb dikirim dari sinyal spasial.
     processReverb(
         engine,
-        input,
+        (hrtfLeft + hrtfRight) * 0.5f,
         reverbWet,
         left,
         right
@@ -701,16 +689,13 @@ Java_com_soniclab_player_HrtfSpatialEngine_00024Companion_nativeProcess(
         return JNI_FALSE;
     }
 
-    const float orbitCycle =
-        engine->orbitTime * kOrbitRateHz;
-
-    // Pergerakan melambat di awal dan akhir siklus,
-    // yaitu ketika suara melewati depan/tengah.
-    const float easedOrbit =
-        0.5f - 0.5f * std::cos(orbitCycle * kTwoPi);
+    // Rotasi 360 derajat dengan kecepatan konstan.
+    float orbitPhase = engine->orbitTime *
+        kOrbitRateHz * kTwoPi;
 
     const float orbitAzimuth =
-        azimuthDegrees + easedOrbit * 360.0f;
+        azimuthDegrees +
+        engine->orbitTime * kOrbitRateHz * 360.0f;
 
     const float elevationPhase =
         engine->orbitTime * kTwoPi / kElevationPeriodSeconds;
@@ -725,8 +710,6 @@ Java_com_soniclab_player_HrtfSpatialEngine_00024Companion_nativeProcess(
     const float orbitDistance =
         kBaseDistanceMeters +
         kDistanceDepthMeters * std::sin(distancePhase);
-
-    float orbitPhase = easedOrbit * kTwoPi;
 
     if (!updateFilter(
             *engine,
@@ -753,11 +736,11 @@ Java_com_soniclab_player_HrtfSpatialEngine_00024Companion_nativeProcess(
     float reverbAmount = std::clamp(
         reverbWet,
         0.0f,
-        0.40f
+        0.45f
     );
 
     if (!std::isfinite(reverbAmount)) {
-        reverbAmount = kDefaultReverbWetGain;
+        reverbAmount = 0.25f;
     }
 
     for (int frame = 0; frame < frames; ++frame) {
@@ -776,18 +759,8 @@ Java_com_soniclab_player_HrtfSpatialEngine_00024Companion_nativeProcess(
         outputData[frame * 2] = left;
         outputData[frame * 2 + 1] = right;
 
-        const float nextOrbitTime =
-            engine->orbitTime +
-            static_cast<float>(frame + 1) /
+        orbitPhase += kOrbitRateHz * kTwoPi /
             static_cast<float>(engine->sampleRate);
-
-        const float nextCycle =
-            nextOrbitTime * kOrbitRateHz;
-
-        const float nextEasedOrbit =
-            0.5f - 0.5f * std::cos(nextCycle * kTwoPi);
-
-        orbitPhase = nextEasedOrbit * kTwoPi;
     }
 
     engine->orbitTime += static_cast<float>(frames) /
