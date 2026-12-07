@@ -43,6 +43,8 @@ class PlayerController(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var controller: MediaController? = null
+    private var controllerConnection: com.google.common.util.concurrent.ListenableFuture<MediaController>? = null
+    private var pendingPlayback: Pair<List<Track>, Int>? = null
     private val _uiState = MutableStateFlow(PlayerUiState())
     val uiState: StateFlow<PlayerUiState> = _uiState.asStateFlow()
     private var tickerJob: Job? = null
@@ -57,6 +59,7 @@ class PlayerController(
     private val sessionListener = object : MediaController.Listener {
         override fun onDisconnected(controller: MediaController) {
             Log.i(TAG, "MediaSession disconnected — rebinding")
+            if (this@PlayerController.controller !== controller) return
             runCatching { controller.removeListener(playerListener) }
             runCatching { controller.release() }
             this@PlayerController.controller = null
@@ -145,29 +148,78 @@ class PlayerController(
     }
 
     fun bind() {
-        if (controller != null) return
+        if (controller != null || controllerConnection != null) return
         val sessionToken = SessionToken(context, ComponentName(context, PlaybackService::class.java))
-        val controllerFuture = MediaController.Builder(context, sessionToken)
+        val future = MediaController.Builder(context, sessionToken)
             .setListener(sessionListener)
             .buildAsync()
-        controllerFuture.addListener({
+        controllerConnection = future
+        future.addListener({
+            if (controllerConnection !== future) return@addListener
+            controllerConnection = null
             try {
-                controller = controllerFuture.get()
-                controller?.addListener(playerListener)
+                val connected = future.get()
+                controller = connected
+                connected.addListener(playerListener)
                 syncFromController()
                 applyPlaybackParameters(requestedSpeed, pitchFactor())
+
+                val pending = pendingPlayback
+                if (pending != null) {
+                    pendingPlayback = null
+                    startQueue(connected, pending.first, pending.second)
+                }
             } catch (e: Exception) {
                 Log.w(TAG, "Failed to connect to PlaybackService", e)
+                if (pendingPlayback != null) {
+                    scope.launch {
+                        delay(750L)
+                        if (controller == null && controllerConnection == null) bind()
+                    }
+                }
             }
         }, ContextCompat.getMainExecutor(context))
     }
 
     fun playQueue(tracks: List<Track>, startIndex: Int = 0) {
         if (tracks.isEmpty()) return
+        val safeIndex = startIndex.coerceIn(0, tracks.lastIndex)
+        val c = controller
+        if (c == null) {
+            pendingPlayback = tracks.toList() to safeIndex
+            bind()
+            return
+        }
+        startQueue(c, tracks, safeIndex)
+    }
+
+    private fun startQueue(c: MediaController, tracks: List<Track>, startIndex: Int) {
+        if (tracks.isEmpty()) return
+        val safeIndex = startIndex.coerceIn(0, tracks.lastIndex)
+        if (!c.isCommandAvailable(Player.COMMAND_CHANGE_MEDIA_ITEMS)) {
+            pendingPlayback = tracks.toList() to safeIndex
+            disconnectController(c)
+            bind()
+            return
+        }
         val mediaItems = tracks.map { it.toMediaItem() }
-        controller?.setMediaItems(mediaItems, startIndex.coerceIn(0, mediaItems.lastIndex), 0L)
-        controller?.prepare()
-        controller?.play()
+        try {
+            c.setMediaItems(mediaItems, safeIndex, 0L)
+            c.prepare()
+            c.play()
+        } catch (error: IllegalStateException) {
+            Log.w(TAG, "Unable to start queue; preserving request until controller reconnects", error)
+            pendingPlayback = tracks.toList() to safeIndex
+            disconnectController(c)
+            bind()
+        }
+    }
+
+    private fun disconnectController(disconnected: MediaController) {
+        if (controller !== disconnected) return
+        controller = null
+        runCatching { disconnected.removeListener(playerListener) }
+        runCatching { disconnected.release() }
     }
 
     fun addToQueueNext(track: Track): Boolean {
@@ -315,12 +367,21 @@ class PlayerController(
     }
 
     fun setHiResOutput(enabled: Boolean) {
+        if (enabled == AudioOutputBridge.hiResEnabled) return
         AudioOutputBridge.hiResEnabled = enabled
+
+        // Hi-Res output only changes the stock Media3 sink used by Direct mode.
+        // In DSP mode the custom sink already outputs float PCM, so rebuilding
+        // the service here is unnecessary and can race MediaController startup.
+        if (!DirectOutputBridge.enabled) return
+
         runCatching {
             context.startService(
                 Intent(context, PlaybackService::class.java)
                     .setAction(PlaybackService.ACTION_RECONFIGURE_OUTPUT)
             )
+        }.onFailure { error ->
+            Log.w(TAG, "Unable to reconfigure Hi-Res output", error)
         }
     }
 
@@ -353,8 +414,18 @@ class PlayerController(
     val audioSessionId: Int get() = AudioSessionBridge.sessionId
 
     fun release() {
-        controller?.removeListener(playerListener)
-        controller?.release()
+        tickerJob?.cancel()
+        tickerJob = null
+        fadeJob?.cancel()
+        fadeJob = null
+        controllerConnection?.let { future ->
+            controllerConnection = null
+            future.cancel(false)
+        }
+        controller?.let { connected ->
+            runCatching { connected.removeListener(playerListener) }
+            runCatching { connected.release() }
+        }
         controller = null
     }
 
