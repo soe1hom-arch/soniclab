@@ -726,7 +726,7 @@ Java_com_soniclab_player_HrtfSpatialEngine_00024Companion_nativeProcess(
         kBaseDistanceMeters +
         kDistanceDepthMeters * std::sin(distancePhase);
 
-    const float orbitPhase = easedOrbit * kTwoPi;
+    float orbitPhase = easedOrbit * kTwoPi;
 
     if (!updateFilter(
             *engine,
