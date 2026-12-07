@@ -371,14 +371,12 @@ void processOne(
         engine.delayRightSamples
     );
 
-    // Dry/wet: menjaga vokal tetap jelas sambil memberi efek spasial.
     left = engine.dryGain * input +
            engine.hrtfWetGain * hrtfLeft;
 
     right = engine.dryGain * input +
             engine.hrtfWetGain * hrtfRight;
 
-    // Auto-pan ringan untuk gerakan kiri-kanan yang lebih terasa.
     const float pan = std::sin(orbitPhase) * kAutoPanDepth;
 
     const float leftPanGain =
@@ -390,9 +388,8 @@ void processOne(
     left *= leftPanGain;
     right *= rightPanGain;
 
-    // Reverb dinamis: lebih besar saat suara berada jauh atau di belakang.
     const float movement =
-        0.5f + 0.5f * std::sin(orbitPhase * 0.6180339887f);
+        0.5f + 0.5f * std::sin(orbitPhase * 0.618033988749895f);
 
     const float dynamicReverbWet =
         reverbWet * (0.60f + 0.65f * movement);
@@ -405,7 +402,6 @@ void processOne(
         right
     );
 
-    // Soft clip untuk mengurangi risiko clipping.
     left = std::tanh(left * 0.85f) * 1.10f;
     right = std::tanh(right * 0.85f) * 1.10f;
 
@@ -587,7 +583,7 @@ Java_com_soniclab_player_HrtfSpatialEngine_00024Companion_nativeProcess(
         return JNI_FALSE;
     }
 
-    float orbitPhase = engine.orbitTime *
+    float orbitPhase = engine->orbitTime *
         kOrbitRateHz * kTwoPi;
 
     const float orbitAzimuth =
@@ -650,11 +646,11 @@ Java_com_soniclab_player_HrtfSpatialEngine_00024Companion_nativeProcess(
         outputData[frame * 2 + 1] = right;
 
         orbitPhase += kOrbitRateHz * kTwoPi /
-            static_cast<float>(engine.sampleRate);
+            static_cast<float>(engine->sampleRate);
     }
 
-    engine.orbitTime += static_cast<float>(frames) /
-        static_cast<float>(engine.sampleRate);
+    engine->orbitTime += static_cast<float>(frames) /
+        static_cast<float>(engine->sampleRate);
 
     env->ReleaseFloatArrayElements(
         input,
