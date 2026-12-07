@@ -30,6 +30,8 @@ import androidx.media3.session.MediaSessionService
 class PlaybackService : MediaSessionService() {
 
     private var mediaSession: MediaSession? = null
+    private var configuredDirectOutput: Boolean? = null
+    private var configuredHiResOutput: Boolean? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -72,14 +74,22 @@ class PlaybackService : MediaSessionService() {
         val player = ExoPlayer.Builder(this, factory).build()
         AudioSessionBridge.sessionId = player.audioSessionId
         mediaSession = MediaSession.Builder(this, player).build()
+        configuredDirectOutput = direct
+        configuredHiResOutput = hiRes
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_SET_DIRECT_OUTPUT) {
             DirectOutputBridge.enabled = intent.getBooleanExtra(EXTRA_DIRECT_OUTPUT, false)
-            rebuildPlayer()
+            if (configuredDirectOutput != DirectOutputBridge.enabled ||
+                configuredHiResOutput != AudioOutputBridge.hiResEnabled
+            ) {
+                rebuildPlayer()
+            }
         } else if (intent?.action == ACTION_RECONFIGURE_OUTPUT) {
-            rebuildPlayer()
+            if (configuredHiResOutput != AudioOutputBridge.hiResEnabled) {
+                rebuildPlayer()
+            }
         }
         return super.onStartCommand(intent, flags, startId)
     }
