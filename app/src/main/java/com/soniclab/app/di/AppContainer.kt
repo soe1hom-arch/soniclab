@@ -98,8 +98,10 @@ class AppContainer(context: Context) {
         AudioBypassBridge.abBypass = false
         AudioHeadroomBridge.headroomDb = s.headroomDb
 
-        playerController.setDirectOutput(s.directOutputEnabled)
+        // Apply the output format first. If Direct mode must be enabled, the
+        // subsequent service rebuild will then use the final Hi-Res setting.
         playerController.setHiResOutput(s.hiResOutput)
+        playerController.setDirectOutput(s.directOutputEnabled)
 
         playerController.setPitchSemitones(s.pitchSemitones)
         playerController.setSpeed(s.playbackSpeed)
