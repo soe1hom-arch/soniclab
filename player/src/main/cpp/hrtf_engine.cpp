@@ -25,10 +25,10 @@ constexpr float kTwoPi = 6.28318530717958647692f;
 constexpr int kDelayBufferSize = 8192;
 
 // Gain HRTF konservatif agar tidak pecah.
-constexpr float kTargetIrRms = 0.22f;
+constexpr float kTargetIrRms = 0.20f;
 
 constexpr float kDefaultDryGain = 0.78f;
-constexpr float kDefaultHrtfWetGain = 0.22f;
+constexpr float kDefaultHrtfWetGain = 0.26f;
 
 // Reverb dikirim dari sinyal spasial, bukan input mentah.
 constexpr float kReverbSendGain = 0.10f;
