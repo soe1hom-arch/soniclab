@@ -122,7 +122,7 @@ void processOne(BinauralEngine &engine, float input, float wet, float &left, flo
 } // namespace
 
 extern "C" JNIEXPORT jlong JNICALL
-Java_com_soniclab_player_HrtfSpatialEngine_nativeCreate(
+Java_com_soniclab_player_HrtfSpatialEngine_00024Companion_nativeCreate(
     JNIEnv *env, jobject, jint sampleRate, jbyteArray sofaData
 ) {
     if (sofaData == nullptr || sampleRate < 8000 || sampleRate > 192000) {
@@ -187,7 +187,7 @@ Java_com_soniclab_player_HrtfSpatialEngine_nativeCreate(
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
-Java_com_soniclab_player_HrtfSpatialEngine_nativeProcess(
+Java_com_soniclab_player_HrtfSpatialEngine_00024Companion_nativeProcess(
     JNIEnv *env, jobject, jlong handle, jfloatArray input, jfloatArray output,
     jint frames, jfloat azimuthDegrees, jfloat elevationDegrees, jfloat reverbWet
 ) {
@@ -234,7 +234,7 @@ Java_com_soniclab_player_HrtfSpatialEngine_nativeProcess(
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_com_soniclab_player_HrtfSpatialEngine_nativeDestroy(JNIEnv *, jobject, jlong handle) {
+Java_com_soniclab_player_HrtfSpatialEngine_00024Companion_nativeDestroy(JNIEnv *, jobject, jlong handle) {
     auto *engine = asEngine(handle);
     if (engine != nullptr) {
         if (engine->sofa != nullptr) mysofa_close(engine->sofa);
