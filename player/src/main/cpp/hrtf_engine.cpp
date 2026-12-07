@@ -24,27 +24,45 @@ constexpr float kTwoPi = 6.28318530717958647692f;
 
 constexpr int kDelayBufferSize = 8192;
 
-constexpr float kTargetIrRms = 0.38f;
+constexpr float kTargetIrRms = 0.30f;
 constexpr float kMaxDelaySeconds = 0.010f;
-constexpr float kAngleChangeThreshold = 0.20f;
+constexpr float kAngleChangeThreshold = 0.15f;
 
-constexpr float kDefaultDryGain = 0.68f;
-constexpr float kDefaultHrtfWetGain = 0.32f;
-constexpr float kDefaultReverbWetGain = 0.26f;
+constexpr float kDefaultDryGain = 0.78f;
+constexpr float kDefaultHrtfWetGain = 0.22f;
+constexpr float kDefaultReverbWetGain = 0.22f;
 
-constexpr float kOrbitRateHz = 0.085f;
-constexpr float kElevationDepthDegrees = 32.0f;
+constexpr float kOrbitRateHz = 0.09f;
+
+constexpr float kElevationDepthDegrees = 26.0f;
+constexpr float kElevationPeriodSeconds = 8.5f;
+
 constexpr float kBaseDistanceMeters = 1.05f;
-constexpr float kDistanceDepthMeters = 0.30f;
+constexpr float kDistanceDepthMeters = 0.12f;
+constexpr float kDistancePeriodSeconds = 13.0f;
 
-constexpr float kAutoPanDepth = 0.30f;
+constexpr float kAutoPanDepth = 0.0f;
 
-struct SimpleReverb {
-    std::vector<float> left;
-    std::vector<float> right;
+struct CombFilter {
+    std::vector<float> buffer;
     int write = 0;
-    float dampStateL = 0.0f;
-    float dampStateR = 0.0f;
+    float feedback = 0.0f;
+    float dampState = 0.0f;
+    float damping = 0.0f;
+};
+
+struct AllpassFilter {
+    std::vector<float> buffer;
+    int write = 0;
+    float feedback = 0.0f;
+};
+
+struct RoomReverb {
+    CombFilter combL[4];
+    CombFilter combR[4];
+
+    AllpassFilter allpassL[2];
+    AllpassFilter allpassR[2];
 };
 
 struct BinauralEngine {
@@ -81,7 +99,7 @@ struct BinauralEngine {
 
     float orbitTime = 0.0f;
 
-    SimpleReverb reverb;
+    RoomReverb reverb;
 };
 
 BinauralEngine *asEngine(jlong handle) {
@@ -168,19 +186,19 @@ bool updateFilter(
     const float azimuth = std::remainder(azimuthDegrees, 360.0f);
     const float elevation = std::clamp(
         elevationDegrees,
-        -85.0f,
-        85.0f
+        -80.0f,
+        80.0f
     );
 
     const float distance = std::clamp(
         distanceMeters,
-        0.35f,
+        0.40f,
         3.00f
     );
 
     if (std::fabs(azimuth - engine.lastAzimuth) < kAngleChangeThreshold &&
         std::fabs(elevation - engine.lastElevation) < kAngleChangeThreshold &&
-        std::fabs(distance - engine.lastDistance) < 0.015f) {
+        std::fabs(distance - engine.lastDistance) < 0.010f) {
         return true;
     }
 
@@ -244,25 +262,131 @@ bool updateFilter(
     return true;
 }
 
+void initComb(
+    CombFilter &comb,
+    int sampleRate,
+    float delaySeconds,
+    float feedback,
+    float damping
+) {
+    const int length = std::max(
+        32,
+        static_cast<int>(delaySeconds * sampleRate)
+    );
+
+    comb.buffer.assign(length, 0.0f);
+    comb.write = 0;
+    comb.feedback = feedback;
+    comb.damping = damping;
+    comb.dampState = 0.0f;
+}
+
+void initAllpass(
+    AllpassFilter &allpass,
+    int sampleRate,
+    float delaySeconds,
+    float feedback
+) {
+    const int length = std::max(
+        16,
+        static_cast<int>(delaySeconds * sampleRate)
+    );
+
+    allpass.buffer.assign(length, 0.0f);
+    allpass.write = 0;
+    allpass.feedback = feedback;
+}
+
 void initReverb(
     BinauralEngine &engine,
     int sampleRate
 ) {
-    const int delayL = std::max(
-        64,
-        static_cast<int>(0.089f * sampleRate)
-    );
+    const float combDelays[4] = {
+        0.0297f,
+        0.0371f,
+        0.0411f,
+        0.0437f
+    };
 
-    const int delayR = std::max(
-        64,
-        static_cast<int>(0.127f * sampleRate)
-    );
+    const float allpassDelays[2] = {
+        0.0051f,
+        0.0017f
+    };
 
-    engine.reverb.left.assign(delayL, 0.0f);
-    engine.reverb.right.assign(delayR, 0.0f);
-    engine.reverb.write = 0;
-    engine.reverb.dampStateL = 0.0f;
-    engine.reverb.dampStateR = 0.0f;
+    for (int i = 0; i < 4; ++i) {
+        initComb(
+            engine.reverb.combL[i],
+            sampleRate,
+            combDelays[i],
+            0.66f,
+            0.38f
+        );
+
+        initComb(
+            engine.reverb.combR[i],
+            sampleRate,
+            combDelays[i] * 1.037f,
+            0.66f,
+            0.38f
+        );
+    }
+
+    for (int i = 0; i < 2; ++i) {
+        initAllpass(
+            engine.reverb.allpassL[i],
+            sampleRate,
+            allpassDelays[i],
+            0.58f
+        );
+
+        initAllpass(
+            engine.reverb.allpassR[i],
+            sampleRate,
+            allpassDelays[i] * 1.043f,
+            0.58f
+        );
+    }
+}
+
+float processComb(
+    CombFilter &comb,
+    float input
+) {
+    const int size = static_cast<int>(comb.buffer.size());
+    const int readIndex = (comb.write + size - 1) % size;
+
+    const float delayed = comb.buffer[readIndex];
+
+    comb.dampState =
+        comb.dampState * (1.0f - comb.damping) +
+        delayed * comb.damping;
+
+    const float output = delayed;
+    const float feedbackInput =
+        input + comb.dampState * comb.feedback;
+
+    comb.buffer[comb.write] = feedbackInput;
+    comb.write = (comb.write + 1) % size;
+
+    return output;
+}
+
+float processAllpass(
+    AllpassFilter &allpass,
+    float input
+) {
+    const int size = static_cast<int>(allpass.buffer.size());
+    const int readIndex = (allpass.write + size - 1) % size;
+
+    const float delayed = allpass.buffer[readIndex];
+    const float output = -input + delayed;
+
+    allpass.buffer[allpass.write] =
+        input + delayed * allpass.feedback;
+
+    allpass.write = (allpass.write + 1) % size;
+
+    return output;
 }
 
 void processReverb(
@@ -272,40 +396,38 @@ void processReverb(
     float &left,
     float &right
 ) {
-    SimpleReverb &reverb = engine.reverb;
+    float sumL = 0.0f;
+    float sumR = 0.0f;
 
-    const int sizeL = static_cast<int>(reverb.left.size());
-    const int sizeR = static_cast<int>(reverb.right.size());
+    for (int i = 0; i < 4; ++i) {
+        sumL += processComb(engine.reverb.combL[i], input);
+        sumR += processComb(engine.reverb.combR[i], input);
+    }
 
-    const int readL = (reverb.write + sizeL - sizeL / 2) % sizeL;
-    const int readR = (reverb.write + sizeR - sizeR / 2) % sizeR;
+    sumL *= 0.18f;
+    sumR *= 0.18f;
 
-    const float delayedL = reverb.left[readL];
-    const float delayedR = reverb.right[readR];
+    for (int i = 0; i < 2; ++i) {
+        sumL = processAllpass(engine.reverb.allpassL[i], sumL);
+        sumR = processAllpass(engine.reverb.allpassR[i], sumR);
+    }
 
-    const float crossL = delayedL * 0.68f + delayedR * 0.32f;
-    const float crossR = delayedR * 0.68f + delayedL * 0.32f;
+    const float crossL = sumL * 0.70f + sumR * 0.30f;
+    const float crossR = sumR * 0.70f + sumL * 0.30f;
 
-    reverb.dampStateL =
-        reverb.dampStateL * 0.52f + crossL * 0.48f;
+    left += crossL * reverbWet;
+    right += crossR * reverbWet;
+}
 
-    reverb.dampStateR =
-        reverb.dampStateR * 0.52f + crossR * 0.48f;
+float softLimit(float value) {
+    if (!std::isfinite(value)) {
+        return 0.0f;
+    }
 
-    const float feedback = 0.54f;
+    const float limited = std::tanh(value * 0.80f) /
+        std::tanh(0.80f);
 
-    reverb.left[reverb.write] =
-        input * 0.20f + reverb.dampStateL * feedback;
-
-    reverb.right[reverb.write] =
-        input * 0.20f + reverb.dampStateR * feedback;
-
-    left += reverb.dampStateL * reverbWet;
-    right += reverb.dampStateR * reverbWet;
-
-    reverb.write = (reverb.write + 1) % sizeL;
-
-    (void) sizeR;
+    return std::clamp(limited, -0.98f, 0.98f);
 }
 
 void processOne(
@@ -351,7 +473,7 @@ void processOne(
     engine.delayLeft[engine.delayWrite] = sumL;
     engine.delayRight[engine.delayWrite] = sumR;
 
-    constexpr float kDelaySmoothing = 0.035f;
+    constexpr float kDelaySmoothing = 0.030f;
 
     engine.delayLeftSamples += kDelaySmoothing *
         (engine.targetDelayLeftSamples - engine.delayLeftSamples);
@@ -377,33 +499,29 @@ void processOne(
     right = engine.dryGain * input +
             engine.hrtfWetGain * hrtfRight;
 
-    const float pan = std::sin(orbitPhase) * kAutoPanDepth;
+    if (kAutoPanDepth > 0.0f) {
+        const float pan = std::sin(orbitPhase) * kAutoPanDepth;
 
-    const float leftPanGain =
-        std::cos((pan + 1.0f) * 0.25f * kPi);
+        const float leftPanGain =
+            std::cos((pan + 1.0f) * 0.25f * kPi);
 
-    const float rightPanGain =
-        std::sin((pan + 1.0f) * 0.25f * kPi);
+        const float rightPanGain =
+            std::sin((pan + 1.0f) * 0.25f * kPi);
 
-    left *= leftPanGain;
-    right *= rightPanGain;
-
-    const float movement =
-        0.5f + 0.5f * std::sin(orbitPhase * 0.618033988749895f);
-
-    const float dynamicReverbWet =
-        reverbWet * (0.60f + 0.65f * movement);
+        left *= leftPanGain;
+        right *= rightPanGain;
+    }
 
     processReverb(
         engine,
         input,
-        dynamicReverbWet,
+        reverbWet,
         left,
         right
     );
 
-    left = std::tanh(left * 0.85f) * 1.10f;
-    right = std::tanh(right * 0.85f) * 1.10f;
+    left = softLimit(left);
+    right = softLimit(right);
 
     engine.historyWrite =
         (engine.historyWrite + 1) % engine.filterLength;
@@ -583,19 +701,32 @@ Java_com_soniclab_player_HrtfSpatialEngine_00024Companion_nativeProcess(
         return JNI_FALSE;
     }
 
-    float orbitPhase = engine->orbitTime *
-        kOrbitRateHz * kTwoPi;
+    const float orbitCycle =
+        engine->orbitTime * kOrbitRateHz;
+
+    // Pergerakan melambat di awal dan akhir siklus,
+    // yaitu ketika suara melewati depan/tengah.
+    const float easedOrbit =
+        0.5f - 0.5f * std::cos(orbitCycle * kTwoPi);
 
     const float orbitAzimuth =
-        azimuthDegrees + orbitPhase * 57.29577951308232f;
+        azimuthDegrees + easedOrbit * 360.0f;
+
+    const float elevationPhase =
+        engine->orbitTime * kTwoPi / kElevationPeriodSeconds;
 
     const float orbitElevation =
         elevationDegrees +
-        kElevationDepthDegrees * std::sin(orbitPhase * 1.618033988749895f);
+        kElevationDepthDegrees * std::sin(elevationPhase);
+
+    const float distancePhase =
+        engine->orbitTime * kTwoPi / kDistancePeriodSeconds;
 
     const float orbitDistance =
         kBaseDistanceMeters +
-        kDistanceDepthMeters * std::sin(orbitPhase * 0.618033988749895f);
+        kDistanceDepthMeters * std::sin(distancePhase);
+
+    const float orbitPhase = easedOrbit * kTwoPi;
 
     if (!updateFilter(
             *engine,
@@ -622,7 +753,7 @@ Java_com_soniclab_player_HrtfSpatialEngine_00024Companion_nativeProcess(
     float reverbAmount = std::clamp(
         reverbWet,
         0.0f,
-        0.45f
+        0.40f
     );
 
     if (!std::isfinite(reverbAmount)) {
@@ -645,8 +776,18 @@ Java_com_soniclab_player_HrtfSpatialEngine_00024Companion_nativeProcess(
         outputData[frame * 2] = left;
         outputData[frame * 2 + 1] = right;
 
-        orbitPhase += kOrbitRateHz * kTwoPi /
+        const float nextOrbitTime =
+            engine->orbitTime +
+            static_cast<float>(frame + 1) /
             static_cast<float>(engine->sampleRate);
+
+        const float nextCycle =
+            nextOrbitTime * kOrbitRateHz;
+
+        const float nextEasedOrbit =
+            0.5f - 0.5f * std::cos(nextCycle * kTwoPi);
+
+        orbitPhase = nextEasedOrbit * kTwoPi;
     }
 
     engine->orbitTime += static_cast<float>(frames) /
