@@ -6,6 +6,7 @@ class HrtfSpatialEngine private constructor(
     @Volatile
     private var handle: Long = nativeHandle
 
+    @Synchronized
     fun process(
         input: FloatArray,
         output: FloatArray,
