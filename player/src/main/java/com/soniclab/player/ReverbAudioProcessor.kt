@@ -35,41 +35,75 @@ class ReverbAudioProcessor : PcmAudioProcessor() {
     }
 
     private fun buildChains() {
-        chains = Array(inputChannels) { channel ->
-            val combDelays = COMB_TUNINGS.map { delay ->
-                (delay * sampleRateHz).toInt() + if (channel % 2 == 1) STEREO_OFFSET else 0
-            }
+        val rate = sampleRateHz.coerceAtLeast(1)
+        val channels = inputChannels.coerceAtLeast(1)
+
+        chains = Array(channels) { channel ->
+            val offset = if (channel % 2 == 1) STEREO_OFFSET else 0
+
             Chain(
-                combs = combDelays.map { Comb(FloatArray(it)) },
-                allpasses = ALLPASS_TUNINGS.map { delay ->
-                    Allpass(FloatArray((delay * sampleRateHz).toInt().coerceAtLeast(1)))
+                combs = Array(COMB_TUNINGS.size) { index ->
+                    val size = (COMB_TUNINGS[index] * rate).toInt() + offset
+                    Comb(FloatArray(size.coerceAtLeast(1)))
+                },
+                allpasses = Array(ALLPASS_TUNINGS.size) { index ->
+                    val size = (ALLPASS_TUNINGS[index] * rate).toInt()
+                    Allpass(FloatArray(size.coerceAtLeast(1)))
                 }
             )
         }
     }
 
     override fun processSamples(input: FloatArray, frames: Int): FloatArray {
-        val dry = 1f - wetMix.coerceIn(0f, 1f)
+        val channels = inputChannels.coerceAtLeast(1)
+
+        if (chains.size != channels) {
+            buildChains()
+        }
+
+        val mix = wetMix.coerceIn(0f, 1f)
+        val dry = 1f - mix
         val feedback = FEEDBACK_MIN + roomSize.coerceIn(0f, 1f) * (FEEDBACK_MAX - FEEDBACK_MIN)
-        for (i in input.indices) {
-            val chain = chains[i % inputChannels]
+        val count = minOf(input.size, frames * channels)
+
+        var channel = 0
+
+        for (i in 0 until count) {
+            val chain = chains[channel]
+
+            if (++channel >= channels) {
+                channel = 0
+            }
+
+            var sample = input[i]
+
+            if (!sample.isFinite()) {
+                sample = 0f
+            }
+
             var wet = 0f
+
             for (comb in chain.combs) {
                 val delayed = comb.buffer[comb.position]
                 comb.damped += (delayed - comb.damped) * DAMPING
-                comb.buffer[comb.position] = input[i] + comb.damped * feedback
-                comb.position = (comb.position + 1) % comb.buffer.size
+                comb.buffer[comb.position] = sample + comb.damped * feedback
+                comb.position++
+                if (comb.position >= comb.buffer.size) comb.position = 0
                 wet += delayed
             }
+
             for (ap in chain.allpasses) {
                 val buffered = ap.buffer[ap.position]
                 val out = -wet + buffered
                 ap.buffer[ap.position] = wet + buffered * ALLPASS_FEEDBACK
-                ap.position = (ap.position + 1) % ap.buffer.size
+                ap.position++
+                if (ap.position >= ap.buffer.size) ap.position = 0
                 wet = out
             }
-            input[i] = input[i] * dry + wet * wetMix * REVERB_GAIN
+
+            input[i] = sample * dry + wet * mix * REVERB_GAIN
         }
+
         return input
     }
 
@@ -82,20 +116,22 @@ class ReverbAudioProcessor : PcmAudioProcessor() {
         var position = 0
     }
 
-    private class Chain(val combs: List<Comb>, val allpasses: List<Allpass>)
+    private class Chain(val combs: Array<Comb>, val allpasses: Array<Allpass>)
 
     companion object {
         private val COMB_TUNINGS = floatArrayOf(0.0297f, 0.0371f, 0.0411f, 0.0437f)
         private val ALLPASS_TUNINGS = floatArrayOf(0.0051f, 0.0017f)
         private const val STEREO_OFFSET = 23
-        // Damping 0.55 = darker, shorter HF tail: the reverb sits behind the
-        // dry signal instead of splashing over it.
-        private const val DAMPING = 0.65f
+
+        // Koefisien low-pass satu kutub di dalam loop feedback: makin KECIL
+        // makin gelap. 0.35 ≈ 3 kHz; 0.65 ≈ 8 kHz (terlalu terang, cempreng).
+        // Rentang aman: 0.25–0.45.
+        private const val DAMPING = 0.35f
         private const val ALLPASS_FEEDBACK = 0.5f
         private const val FEEDBACK_MIN = 0.6f
         private const val FEEDBACK_MAX = 0.82f
-        // Wet tail gain — ~0.3 keeps a real "room" feel; 0.55 sounded like a
-        // cathedral even at low wet mixes.
+
+        // Wet tail gain: ~0.3 menjaga kesan ruangan wajar.
         private const val REVERB_GAIN = 0.3f
     }
 }

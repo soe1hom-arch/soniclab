@@ -7,9 +7,11 @@ package com.soniclab.player
 
 import android.util.Log
 import androidx.media3.common.audio.AudioProcessor
-import kotlin.math.abs
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.max
 import kotlin.math.sin
 
 class SpatialAudioProcessor : PcmAudioProcessor() {
@@ -17,48 +19,31 @@ class SpatialAudioProcessor : PcmAudioProcessor() {
     var mode: Int = MODE_OFF
         set(value) {
             field = value
-
-            when (value) {
-                MODE_OFF -> {
-                    spatial3d = false
-                    spatial8d = false
-                    surround = false
-                }
-
-                MODE_3D -> {
-                    spatial3d = true
-                    spatial8d = false
-                    surround = false
-                }
-
-                MODE_8D -> {
-                    spatial3d = false
-                    spatial8d = true
-                    surround = false
-                }
-
-                MODE_3D_8D -> {
-                    spatial3d = true
-                    spatial8d = true
-                    surround = false
-                }
-
-                MODE_SURROUND -> {
-                    spatial3d = true
-                    spatial8d = false
-                    surround = true
-                }
+            if (value != MODE_CUSTOM) {
+                spatial3d = value == MODE_3D || value == MODE_3D_8D || value == MODE_SURROUND
+                spatial8d = value == MODE_8D || value == MODE_3D_8D || value == MODE_HRTF_8D
+                surround = value == MODE_SURROUND
+                hrtf = value == MODE_HRTF || value == MODE_HRTF_8D
             }
         }
 
     @Volatile
     var spatial3d: Boolean = false
 
+    // Rotasi 8D (dengan atau tanpa HRTF).
     @Volatile
     var spatial8d: Boolean = false
 
     @Volatile
     var surround: Boolean = false
+
+    // Render binaural HRTF (statis di hrtfAzimuth, atau berputar jika spatial8d aktif).
+    @Volatile
+    var hrtf: Boolean = false
+
+    // 0 = tepat di depan.
+    @Volatile
+    var hrtfAzimuth: Float = 0f
 
     @Volatile
     var widthStrength: Float = DEFAULT_WIDTH_STRENGTH
@@ -75,11 +60,21 @@ class SpatialAudioProcessor : PcmAudioProcessor() {
     private var delayWritePos = 0
     private var delayReadOffset = 0
 
+    private var reverb: RoomReverb? = null
+    private var bassState = 0f
+    private var lpL = 0f
+    private var lpR = 0f
+
+    @Volatile
     private var hrtfEngine: HrtfSpatialEngine? = null
     private var hrtfReady = false
     private var hrtfInitAttempted = false
+
     @Volatile
     private var sofaData: ByteArray? = null
+
+    private val monoChunk = FloatArray(CHUNK_FRAMES)
+    private val stereoChunk = FloatArray(CHUNK_FRAMES * 2)
 
     /** Supplies the packaged SOFA asset from the application AssetManager. */
     fun setSofaData(data: ByteArray?) {
@@ -88,7 +83,10 @@ class SpatialAudioProcessor : PcmAudioProcessor() {
         hrtfReady = false
         hrtfInitAttempted = false
         sofaData = data
-        Log.i("SonicLabHRTF", "SOFA asset ${if ((data == null || data.isEmpty())) "unavailable" else "provided (${data.size} bytes)"}")
+        Log.i(
+            "SonicLabHRTF",
+            "SOFA asset ${if (data == null || data.isEmpty()) "unavailable" else "provided (${data.size} bytes)"}"
+        )
     }
 
     override fun outputFormat(input: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
@@ -104,7 +102,7 @@ class SpatialAudioProcessor : PcmAudioProcessor() {
     }
 
     override fun isEffectActive(): Boolean {
-        return spatial3d || spatial8d || surround || inputChannels == 1
+        return hrtf || spatial3d || spatial8d || surround || inputChannels == 1
     }
 
     override fun processSamples(input: FloatArray, frames: Int): FloatArray {
@@ -115,8 +113,9 @@ class SpatialAudioProcessor : PcmAudioProcessor() {
         }
 
         when {
+            hrtf -> processHrtf(input, out, frames)
             spatial3d && spatial8d -> process3D8D(input, out, frames)
-            spatial8d -> process8D(input, out, frames)
+            spatial8d -> processPan8D(input, out, frames)
             spatial3d && surround -> processSurround(input, out, frames, widen = true)
             surround -> processSurround(input, out, frames, widen = false)
             spatial3d -> process3D(input, out, frames)
@@ -127,8 +126,9 @@ class SpatialAudioProcessor : PcmAudioProcessor() {
             }
         }
 
-        if (spatial3d || spatial8d || surround) {
-            for (i in out.indices) {
+        if (hrtf || spatial3d || spatial8d || surround) {
+            val count = minOf(out.size, frames * outputChannels)
+            for (i in 0 until count) {
                 out[i] = softClip(out[i] * SPATIAL_OUTPUT_GAIN)
             }
         }
@@ -158,7 +158,7 @@ class SpatialAudioProcessor : PcmAudioProcessor() {
         hrtfEngine = null
         hrtfReady = false
         hrtfInitAttempted = false
-        if (spatial8d) initHrtf()
+        if (hrtf) initHrtf()
     }
 
     override fun onFlush() {
@@ -220,87 +220,164 @@ class SpatialAudioProcessor : PcmAudioProcessor() {
         }
     }
 
-    private fun process8D(
+    // ---- Mode HRTF (binaural), statis atau berputar ----
+
+    private fun processHrtf(
         input: FloatArray,
         out: FloatArray,
         frames: Int
     ) {
         if (!hrtfReady && !hrtfInitAttempted) initHrtf()
 
-        val phaseStep = phaseStep()
         val engine = hrtfEngine
-        val azimuth = ((phase / (2.0 * PI)) * 360.0).toFloat()
+        if (engine == null) {
+            passThrough(input, out, 0, frames)
+            return
+        }
 
-        if (engine != null) {
-            // SOFA HRTFs describe a point source. Convert stereo programme
-            // material to a centred mono source before binaural convolution.
-            val engineInput = FloatArray(frames) { frame ->
-                if (inputChannels == 1) {
-                    input[frame]
+        val step = phaseStep()
+        var start = 0
+
+        while (start < frames) {
+            val n = minOf(CHUNK_FRAMES, frames - start)
+
+            for (i in 0 until n) {
+                val f = start + i
+                monoChunk[i] = if (inputChannels == 1) {
+                    input[f]
                 } else {
-                    (input[frame * 2] + input[frame * 2 + 1]) * 0.5f
+                    (input[f * 2] + input[f * 2 + 1]) * 0.5f
                 }
             }
 
-            val processed = engine.process(
-                input = engineInput,
-                output = out,
-                frames = frames,
+            val azimuth = if (spatial8d) {
+                ((phase / (2.0 * PI)) * 360.0).toFloat()
+            } else {
+                hrtfAzimuth
+            }
+
+            val ok = engine.process(
+                input = monoChunk,
+                output = stereoChunk,
+                frames = n,
                 azimuthDegrees = azimuth,
                 elevationDegrees = 0f,
                 reverbWet = 0.15f
             )
 
-            if (processed) {
-                phase = (phase + phaseStep * frames) % (2.0 * PI)
+            if (!ok) {
+                Log.e("SonicLabHRTF", "HRTF_PROCESSING_FAILED; falling back")
+                engine.release()
+                hrtfEngine = null
+                hrtfReady = false
+                hrtfInitAttempted = true
+                passThrough(input, out, start, frames)
                 return
             }
 
-            Log.e("SonicLabHRTF", "HRTF_PROCESSING_FAILED; disabling native engine and using fallback")
-            engine.release()
-            hrtfEngine = null
-            hrtfReady = false
-            hrtfInitAttempted = true
-        }
+            System.arraycopy(stereoChunk, 0, out, start * 2, n * 2)
 
-        // Fallback is intentionally retained so playback remains audible if
-        // the native SOFA engine cannot initialize on a device.
+            if (spatial8d) phase = (phase + step * n) % (2.0 * PI)
+            start += n
+        }
+    }
+
+    private fun passThrough(
+        input: FloatArray,
+        out: FloatArray,
+        fromFrame: Int,
+        frames: Int
+    ) {
         if (inputChannels == 1) {
-            var inputIndex = 0
-            var outputIndex = 0
-            repeat(frames) {
-                val value = input[inputIndex++]
-                val gains = panGains()
-                val echoLeft = readDelay(delayBufferL)
-                val echoRight = readDelay(delayBufferR)
-                val outLeft = value * gains.first + echoLeft * ECHO_FEEDBACK
-                val outRight = value * gains.second + echoRight * ECHO_FEEDBACK
-                delayBufferL[delayWritePos] = outLeft
-                delayBufferR[delayWritePos] = outRight
-                advanceDelayPosition()
-                out[outputIndex++] = outLeft
-                out[outputIndex++] = outRight
-                phase = (phase + phaseStep) % (2.0 * PI)
+            for (f in fromFrame until frames) {
+                val v = input[f]
+                out[f * 2] = v
+                out[f * 2 + 1] = v
             }
-            return
+        } else if (out !== input) {
+            System.arraycopy(
+                input,
+                fromFrame * 2,
+                out,
+                fromFrame * 2,
+                (frames - fromFrame) * 2
+            )
         }
+    }
 
-        var inputIndex = 0
-        var outputIndex = 0
+    // ---- Mode 8D gaya YouTube (tanpa HRTF) ----
+
+    private fun lowpassCoef(dull: Float, sr: Float): Float {
+        val d = dull.coerceIn(0f, 1f)
+        val fc = FRONT_CUTOFF_HZ + (FAR_CUTOFF_HZ - FRONT_CUTOFF_HZ) * d
+        return 1f - exp(-(2.0 * PI * fc / sr).toFloat())
+    }
+
+    private fun processPan8D(
+        input: FloatArray,
+        out: FloatArray,
+        frames: Int
+    ) {
+        val rv = reverb
+        val step = phaseStep()
+        val depth = panDepth.coerceIn(0.1f, 1f)
+        val sr = sampleRateHz.coerceAtLeast(1).toFloat()
+        val bassCoef = (2.0 * PI * BASS_SPLIT_HZ / sr).toFloat().coerceIn(0f, 1f)
+
+        var inIdx = 0
+        var outIdx = 0
+
         repeat(frames) {
-            val left = input[inputIndex++]
-            val right = input[inputIndex++]
-            val gains = panGains()
-            val echoLeft = readDelay(delayBufferL)
-            val echoRight = readDelay(delayBufferR)
-            val outLeft = left * gains.first + echoLeft * ECHO_FEEDBACK
-            val outRight = right * gains.second + echoRight * ECHO_FEEDBACK
-            delayBufferL[delayWritePos] = outLeft
-            delayBufferR[delayWritePos] = outRight
-            advanceDelayPosition()
-            out[outputIndex++] = outLeft
-            out[outputIndex++] = outRight
-            phase = (phase + phaseStep) % (2.0 * PI)
+            val inL: Float
+            val inR: Float
+
+            if (inputChannels == 1) {
+                inL = input[inIdx++]
+                inR = inL
+            } else {
+                inL = input[inIdx++]
+                inR = input[inIdx++]
+            }
+
+            // Persempit stereo agar lagu bergerak sebagai satu sumber.
+            val mid = (inL + inR) * 0.5f
+            val side = (inL - inR) * 0.5f
+            val nl = mid + side * SIDE_KEEP
+            val nr = mid - side * SIDE_KEEP
+
+            // Bass tetap di tengah.
+            bassState += bassCoef * (mid - bassState)
+            val hl = nl - bassState
+            val hr = nr - bassState
+
+            val s = sin(phase).toFloat()
+            val c = cos(phase).toFloat()
+
+            val theta = (s * depth + 1f) * (PI * 0.25).toFloat()
+            val gl = cos(theta) * PAN_MAKEUP
+            val gr = sin(theta) * PAN_MAKEUP
+
+            // Depan: phase 0, kanan: 90, belakang: 180, kiri: 270 derajat.
+            val behind = max(0f, -c) * BEHIND_DULL
+            val dullL = max(max(0f, s) * depth, behind)
+            val dullR = max(max(0f, -s) * depth, behind)
+
+            lpL += lowpassCoef(dullL, sr) * (hl * gl - lpL)
+            lpR += lowpassCoef(dullR, sr) * (hr * gr - lpR)
+
+            var outLeft = lpL + bassState * BASS_GAIN
+            var outRight = lpR + bassState * BASS_GAIN
+
+            if (rv != null) {
+                rv.process((outLeft + outRight) * 0.5f)
+                outLeft += rv.left * EIGHT_D_REVERB_WET
+                outRight += rv.right * EIGHT_D_REVERB_WET
+            }
+
+            out[outIdx++] = outLeft
+            out[outIdx++] = outRight
+
+            phase = (phase + step) % (2.0 * PI)
         }
     }
 
@@ -309,9 +386,7 @@ class SpatialAudioProcessor : PcmAudioProcessor() {
         out: FloatArray,
         frames: Int
     ) {
-        // 8D remains the actual binaural SOFA path; 3D contributes stereo
-        // width after HRTF rendering instead of replacing HRTF with pan/echo.
-        process8D(input, out, frames)
+        processPan8D(input, out, frames)
 
         val width = 1f + widthStrength.coerceIn(0f, 1f) * WIDTH_MAX
         val midGain = 1f + (width - 1f) * PRESENCE_GUARD
@@ -392,14 +467,6 @@ class SpatialAudioProcessor : PcmAudioProcessor() {
         }
     }
 
-    private fun panGains(): Pair<Float, Float> {
-        val depth = panDepth.coerceIn(0.1f, 1f)
-        val pan = sin(phase).toFloat()
-        val theta = (pan * depth + 1f) * (PI * 0.25f).toFloat()
-
-        return cos(theta) to sin(theta)
-    }
-
     private fun phaseStep(): Double {
         val sampleRate = sampleRateHz.coerceAtLeast(1)
         val rotation = rotationSeconds.coerceIn(4f, 60f)
@@ -457,6 +524,11 @@ class SpatialAudioProcessor : PcmAudioProcessor() {
         }
 
         delayReadOffset = delaySamples
+
+        reverb = RoomReverb(sampleRateHz.coerceAtLeast(8000))
+        bassState = 0f
+        lpL = 0f
+        lpR = 0f
     }
 
     companion object {
@@ -466,10 +538,14 @@ class SpatialAudioProcessor : PcmAudioProcessor() {
         const val MODE_3D_8D = 3
         const val MODE_SURROUND = 4
         const val MODE_CUSTOM = 5
+        const val MODE_HRTF = 6
+        const val MODE_HRTF_8D = 7
 
         const val DEFAULT_WIDTH_STRENGTH = 0.35f
-        const val DEFAULT_ROTATION_SECONDS = 14f
-        const val DEFAULT_PAN_DEPTH = 0.4f
+        const val DEFAULT_ROTATION_SECONDS = 8f
+        const val DEFAULT_PAN_DEPTH = 0.95f
+
+        private const val CHUNK_FRAMES = 512
 
         private const val WIDTH_MAX = 1.8f
         private const val PRESENCE_GUARD = 0.35f
@@ -478,5 +554,14 @@ class SpatialAudioProcessor : PcmAudioProcessor() {
         private const val SPATIAL_OUTPUT_GAIN = 0.82f
         private const val SOFT_CLIP_THRESHOLD = 0.98f
 
+        // Penyetelan 8D gaya YouTube.
+        private const val SIDE_KEEP = 0.35f
+        private const val PAN_MAKEUP = 1.2f
+        private const val BASS_SPLIT_HZ = 120f
+        private const val BASS_GAIN = 0.9f
+        private const val FRONT_CUTOFF_HZ = 16000f
+        private const val FAR_CUTOFF_HZ = 3500f
+        private const val BEHIND_DULL = 0.6f
+        private const val EIGHT_D_REVERB_WET = 0.20f
     }
 }
