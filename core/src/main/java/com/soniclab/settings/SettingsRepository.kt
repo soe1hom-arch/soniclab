@@ -26,8 +26,8 @@ data class EffectSettings(
     val spatial8d: Boolean = false,
     val surround: Boolean = false,
     val spatialWidth: Float = 0.35f,
-    val rotationSeconds: Float = 14f,
-    val panDepth: Float = 0.4f,
+    val rotationSeconds: Float = 8f,
+    val panDepth: Float = 0.95f,
     val balance: Float = 0f,
     val trebleDb: Float = 0f,
     val reverbWet: Float = 0f,
@@ -70,6 +70,7 @@ class SettingsRepository(private val context: Context) {
         val SPATIAL_WIDTH = floatPreferencesKey("spatial_width")
         val SPATIAL_ROTATION = floatPreferencesKey("spatial_rotation")
         val SPATIAL_PAN_DEPTH = floatPreferencesKey("spatial_pan_depth")
+        val SPATIAL_STYLE_V2 = booleanPreferencesKey("spatial_style_v2")
         val BALANCE = floatPreferencesKey("balance")
         val TREBLE_DB = floatPreferencesKey("treble_db")
         val REVERB_WET = floatPreferencesKey("reverb_wet")
@@ -113,15 +114,26 @@ class SettingsRepository(private val context: Context) {
 
     /** Reads every effect/replay setting once (used at app startup to restore state). */
     suspend fun loadEffectSettings(): EffectSettings {
-        val p = context.dataStore.data.first()
+        var p = context.dataStore.data.first()
+
+        // Migrasi sekali jalan: putaran dan kedalaman pan mengikuti gaya 8D baru.
+        if (p[Keys.SPATIAL_STYLE_V2] != true) {
+            context.dataStore.edit {
+                it[Keys.SPATIAL_ROTATION] = 8f
+                it[Keys.SPATIAL_PAN_DEPTH] = 0.95f
+                it[Keys.SPATIAL_STYLE_V2] = true
+            }
+            p = context.dataStore.data.first()
+        }
+
         return EffectSettings(
             spatialMode = p[Keys.SPATIAL_MODE] ?: 0,
             spatial3d = p[Keys.SPATIAL_3D] ?: false,
             spatial8d = p[Keys.SPATIAL_8D] ?: false,
             surround = p[Keys.SPATIAL_SURROUND] ?: false,
             spatialWidth = p[Keys.SPATIAL_WIDTH] ?: 0.35f,
-            rotationSeconds = p[Keys.SPATIAL_ROTATION] ?: 14f,
-            panDepth = p[Keys.SPATIAL_PAN_DEPTH] ?: 0.4f,
+            rotationSeconds = p[Keys.SPATIAL_ROTATION] ?: 8f,
+            panDepth = p[Keys.SPATIAL_PAN_DEPTH] ?: 0.95f,
             balance = p[Keys.BALANCE] ?: 0f,
             trebleDb = p[Keys.TREBLE_DB] ?: 0f,
             reverbWet = p[Keys.REVERB_WET] ?: 0f,
@@ -143,6 +155,18 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setActivePresetId(id: String) {
         context.dataStore.edit { it[Keys.ACTIVE_PRESET_ID] = id }
+    }
+
+    /**
+     * Menyimpan keadaan EQ secara atomik: id preset aktif, seluruh band, dan bass
+     * dalam satu transaksi, sehingga tidak pernah tersimpan setengah-setengah.
+     */
+    suspend fun setEqState(presetId: String, gains: Map<Int, Int>, bass: Int) {
+        context.dataStore.edit {
+            it[Keys.ACTIVE_PRESET_ID] = presetId
+            it[Keys.BAND_GAINS] = encodeBandGains(gains)
+            it[Keys.BASS_STRENGTH] = bass.coerceIn(0, 1000)
+        }
     }
 
     suspend fun setShuffleEnabled(enabled: Boolean) {
@@ -291,15 +315,20 @@ class SettingsRepository(private val context: Context) {
     private fun parseBandGains(raw: String?): Map<Int, Int> {
         if (raw.isNullOrBlank()) return emptyMap()
         return raw.split(";").mapNotNull { part ->
-            val (band, gain) = part.split(":").map { it.toIntOrNull() ?: return@mapNotNull null }
+            val pair = part.split(":")
+            if (pair.size != 2) return@mapNotNull null
+            val band = pair[0].toIntOrNull() ?: return@mapNotNull null
+            val gain = pair[1].toIntOrNull() ?: return@mapNotNull null
             band to gain
         }.toMap()
     }
 
-    private fun encodeUserPresets(presets: List<UserPreset>): String = presets.joinToString("\n") { p ->
+    private fun encodeUserPresets(presets: List<UserPreset>): String = presets.joinToString("
+") { p ->
         val bands = p.bandGainsMb.entries.sortedBy { it.key }.joinToString(";") { "${it.key}:${it.value}" }
         listOf(
-            p.id, p.name.replace("|", " ").replace("\n", " "), bands,
+            p.id, p.name.replace("|", " ").replace("
+", " "), bands,
             p.bassStrength, p.balance, p.trebleDb, p.spatialMode,
             p.spatial3d, p.spatial8d, p.surround, p.spatialWidth,
             p.rotationSeconds, p.panDepth, p.reverbWet, p.reverbRoom,
