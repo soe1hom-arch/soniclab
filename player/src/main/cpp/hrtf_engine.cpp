@@ -19,7 +19,6 @@
 
 namespace {
 
-constexpr float kPi = 3.14159265358979323846f;
 constexpr float kTwoPi = 6.28318530717958647692f;
 
 constexpr int kDelayBufferSize = 8192;
@@ -27,6 +26,9 @@ constexpr int kDelayBufferSize = 8192;
 constexpr float kDefaultDryGain = 0.30f;
 constexpr float kDefaultHrtfWetGain = 0.70f;
 constexpr float kBassGain = 0.70f;
+
+// Ruang kepala (headroom) di input agar limiter jarang aktif.
+constexpr float kInputHeadroom = 0.75f;
 
 // High-cut lembut pada jalur HRTF agar tidak cempreng.
 constexpr float kHrtfHighCutHz = 5000.0f;
@@ -333,7 +335,7 @@ void processReverb(
     right += crossR * reverbWet * kReverbWetScale;
 }
 
-// Knee 0.80, batas maksimum 0.98 (tidak pernah melewati 1.0).
+// Knee 0.90, batas maksimum 1.00. Kotlin masih mengalikan 0.82 sesudahnya.
 float softLimit(float value) {
     if (!std::isfinite(value)) {
         return 0.0f;
@@ -341,12 +343,12 @@ float softLimit(float value) {
 
     const float absValue = std::fabs(value);
 
-    if (absValue <= 0.80f) {
+    if (absValue <= 0.90f) {
         return value;
     }
 
     const float limited =
-        0.80f + 0.18f * std::tanh((absValue - 0.80f) / 0.18f);
+        0.90f + 0.10f * std::tanh((absValue - 0.90f) / 0.10f);
 
     return value < 0.0f ? -limited : limited;
 }
@@ -361,6 +363,8 @@ void processOne(
     if (!std::isfinite(input)) {
         input = 0.0f;
     }
+
+    input *= kInputHeadroom;
 
     const float bassCoefficient = std::clamp(
         kTwoPi * kBassSplitFrequency /
