@@ -141,11 +141,10 @@ class EqualizerViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun saveCurrentPreset(name: String) {
-        val cleanName = name.trim().replace("|", " ").replace("
-", " ")
+        val cleanName = name.trim().replace("|", " ").replace(System.lineSeparator(), " ")
         if (cleanName.isBlank()) return
         val preset = UserPreset(
-            id = "user_${System.currentTimeMillis()}",
+            id = "user_" + System.currentTimeMillis().toString(),
             name = cleanName,
             bandGainsMb = container.audioEffects.bandGains.value.mapIndexed { index, gain -> index to gain }.toMap(),
             bassStrength = bassStrength.value,
