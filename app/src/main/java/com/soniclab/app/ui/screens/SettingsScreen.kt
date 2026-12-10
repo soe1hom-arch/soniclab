@@ -252,7 +252,7 @@ fun SettingsScreen(container: AppContainer, onOpenAbout: () -> Unit, onOpenEqual
 
         Spacer(Modifier.height(8.dp))
         Text(
-            "SonicLab v${BuildConfig.VERSION_NAME} — fully offline",
+            "SonicLab v${BuildConfig.VERSION_NAME} — About App",
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
