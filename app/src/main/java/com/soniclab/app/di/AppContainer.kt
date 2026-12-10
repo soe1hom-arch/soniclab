@@ -71,9 +71,26 @@ class AppContainer(context: Context) {
     /**
      * Restores persisted effect/playback settings into the live bridges so
      * nothing resets when the app is closed and reopened.
+     *
+     * Urutan penting: EQ/preset dipulihkan lebih dulu, lalu bagian yang
+     * dimiliki menu lain (reverb, spatial, tone), agar tidak saling menimpa.
      */
     fun restoreSettings() {
         val s = kotlinx.coroutines.runBlocking { settingsRepository.loadEffectSettings() }
+
+        // 1) EQ, bass, dan preset.
+        val preset = com.soniclab.core.model.Preset.presets.firstOrNull { it.id == s.activePresetId }
+        if (preset != null) {
+            audioEffects.applyPreset(preset)
+        } else {
+            audioEffects.restoreCustom(
+                s.bandGains,
+                s.bassStrength.coerceIn(0, 1000).toShort(),
+                s.virtualizerStrength.coerceIn(0, 1000).toShort()
+            )
+        }
+
+        // 2) Bagian lain, di atas hasil EQ.
         AudioBalanceBridge.balance = s.balance
         AudioToneBridge.trebleDb = s.trebleDb
         AudioReverbBridge.wetMix = s.reverbWet
@@ -88,17 +105,6 @@ class AppContainer(context: Context) {
         AudioSpatialBridge.widthStrength = s.spatialWidth
         AudioSpatialBridge.rotationSeconds = s.rotationSeconds
         AudioSpatialBridge.panDepth = s.panDepth
-
-        val preset = com.soniclab.core.model.Preset.presets.firstOrNull { it.id == s.activePresetId }
-        if (preset != null) {
-            audioEffects.applyPreset(preset)
-        } else {
-            audioEffects.restoreCustom(
-                s.bandGains,
-                s.bassStrength.coerceIn(0, 1000).toShort(),
-                s.virtualizerStrength.coerceIn(0, 1000).toShort()
-            )
-        }
 
         // The limiter is a permanent final safety stage. Keep reading the
         // legacy preference for migration compatibility, but do not disable it.
