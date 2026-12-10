@@ -10,12 +10,18 @@ import android.util.Log
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-data class SpatialState(val mode: Int, val spatial3d: Boolean, val spatial8d: Boolean, val surround: Boolean) {
-    val enabled: Boolean get() = spatial3d || spatial8d || surround
+data class SpatialState(
+    val mode: Int,
+    val spatial3d: Boolean,
+    val spatial8d: Boolean,
+    val surround: Boolean,
+    val hrtf: Boolean = false
+) {
+    val enabled: Boolean get() = spatial3d || spatial8d || surround || hrtf
 }
 
 /**
- * Single-process bridge for the 3D/8D spatial effect. The service reads
+ * Single-process bridge for the 3D/8D/HRTF spatial effect. The service reads
  * [processor]; the UI sets the presets ([mode]) or mixes 3D/8D/Surround
  * manually via the individual switches.
  */
@@ -34,10 +40,18 @@ object AudioSpatialBridge {
             Log.e("SonicLabHRTF", "SOFA_ASSET_READ_FAILED: hrtf/hrtf_48k.sofa", error)
         }
     }
+
     private val _state = MutableStateFlow(snapshot())
     val state = _state.asStateFlow()
 
-    private fun snapshot() = SpatialState(processor.mode, processor.spatial3d, processor.spatial8d, processor.surround)
+    private fun snapshot() = SpatialState(
+        processor.mode,
+        processor.spatial3d,
+        processor.spatial8d,
+        processor.surround,
+        processor.hrtf
+    )
+
     private fun publishState() { _state.value = snapshot() }
 
     var mode: Int
@@ -51,6 +65,7 @@ object AudioSpatialBridge {
         get() = processor.spatial3d
         set(value) {
             processor.spatial3d = value
+            processor.hrtf = false
             processor.mode = SpatialAudioProcessor.MODE_CUSTOM
             publishState()
         }
@@ -59,6 +74,7 @@ object AudioSpatialBridge {
         get() = processor.spatial8d
         set(value) {
             processor.spatial8d = value
+            processor.hrtf = false
             processor.mode = SpatialAudioProcessor.MODE_CUSTOM
             publishState()
         }
@@ -67,6 +83,7 @@ object AudioSpatialBridge {
         get() = processor.surround
         set(value) {
             processor.surround = value
+            processor.hrtf = false
             processor.mode = SpatialAudioProcessor.MODE_CUSTOM
             publishState()
         }
