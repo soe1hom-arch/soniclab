@@ -434,7 +434,7 @@ fun EqualizerScreen(container: AppContainer) {
             title = "Tone & Efek",
             subtitle = "Treble, reverb, limiter, ukuran ruangan & pitch langsung",
             icon = Icons.Rounded.GraphicEq,
-            help = "Treble mengatur detail frekuensi tinggi. Reverb menambahkan ruang, sedangkan ukuran ruangan mengubah karakter gema. Pitch mengubah tinggi nada. Limiter final aktif permanen untuk mencegah clipping.",
+            help = "Treble mengatur detail frekuensi tinggi. Reverb menambahkan ruang dan baru aktif setelah dinyalakan; ukuran ruangan mengubah karakter gema. Pitch mengubah tinggi nada. Limiter final aktif permanen untuk mencegah clipping.",
             initiallyExpanded = false,
             onReset = {
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -459,20 +459,42 @@ fun EqualizerScreen(container: AppContainer) {
                 valueText = String.format(Locale.US, "%+d dB", vm.trebleDb.toInt()),
                 onValueChange = vm::updateTreble
             )
-            ToneSlider(
-                label = "Reverb (Room)",
-                value = vm.reverbWet,
-                valueRange = 0f..0.4f,
-                valueText = "${(vm.reverbWet * 100).toInt()}%",
-                onValueChange = vm::updateReverbWet
-            )
-            ToneSlider(
-                label = "Ukuran Ruangan",
-                value = vm.reverbRoom,
-                valueRange = 0f..1f,
-                valueText = "${(vm.reverbRoom * 100).toInt()}%",
-                onValueChange = vm::updateReverbRoom
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Reverb (Room)", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "Mati secara bawaan. Nyalakan untuk menambah kesan ruangan.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = vm.reverbEnabled,
+                    onCheckedChange = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        vm.setReverbEnabled(it)
+                    }
+                )
+            }
+            if (vm.reverbEnabled) {
+                ToneSlider(
+                    label = "Jumlah Reverb",
+                    value = vm.reverbWet,
+                    valueRange = 0f..0.4f,
+                    valueText = "${(vm.reverbWet * 100).toInt()}%",
+                    onValueChange = vm::updateReverbWet
+                )
+                ToneSlider(
+                    label = "Ukuran Ruangan",
+                    value = vm.reverbRoom,
+                    valueRange = 0f..1f,
+                    valueText = "${(vm.reverbRoom * 100).toInt()}%",
+                    onValueChange = vm::updateReverbRoom
+                )
+            }
             ToneSlider(
                 label = "Pitch (langsung)",
                 value = playerState.playbackPitch,
