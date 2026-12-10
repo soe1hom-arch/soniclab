@@ -19,10 +19,12 @@ class SpatialAudioProcessor : PcmAudioProcessor() {
     var mode: Int = MODE_OFF
         set(value) {
             field = value
-            spatial3d = value == MODE_3D || value == MODE_3D_8D || value == MODE_SURROUND
-            spatial8d = value == MODE_8D || value == MODE_3D_8D || value == MODE_HRTF_8D
-            surround = value == MODE_SURROUND
-            hrtf = value == MODE_HRTF || value == MODE_HRTF_8D
+            if (value != MODE_CUSTOM) {
+                spatial3d = value == MODE_3D || value == MODE_3D_8D || value == MODE_SURROUND
+                spatial8d = value == MODE_8D || value == MODE_3D_8D || value == MODE_HRTF_8D
+                surround = value == MODE_SURROUND
+                hrtf = value == MODE_HRTF || value == MODE_HRTF_8D
+            }
         }
 
     @Volatile
