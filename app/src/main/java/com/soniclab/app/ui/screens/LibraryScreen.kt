@@ -7,6 +7,7 @@ package com.soniclab.app.ui.screens
 
 import android.app.Activity
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -153,9 +154,15 @@ fun LibraryScreen(
     val playerState by container.playerController.uiState.collectAsStateWithLifecycle()
     val recentIds by vm.recentTrackIds.collectAsStateWithLifecycle(initialValue = emptyList())
     var tab by remember { mutableStateOf(LibraryTab.TRACKS) }
+    var originTab by remember { mutableStateOf(LibraryTab.ALBUMS) }
     val selection = vm.selectionLabel()
     val context = LocalContext.current
     val query = vm.query
+
+    BackHandler(enabled = selection != null) {
+        vm.clearSelection()
+        tab = originTab
+    }
 
     Column(
         modifier = Modifier
@@ -261,6 +268,10 @@ fun LibraryScreen(
                         recentIds = recentIds,
                         onOpenPlayer = onOpenPlayer,
                         onOpenStudio = onOpenStudio,
+                        onBackFromSelection = {
+                            vm.clearSelection()
+                            tab = originTab
+                        },
                         onPlayNext = {
                             val sent = container.playerController.addToQueueNext(it)
                             val message = when {
@@ -279,8 +290,18 @@ fun LibraryScreen(
                             ).show()
                         }
                     )
-                    LibraryTab.ALBUMS -> AlbumsTab(vm, query)
-                    LibraryTab.ARTISTS -> ArtistsTab(vm, query)
+                    LibraryTab.ALBUMS -> AlbumsTab(vm, query) { albumId ->
+                        vm.onQueryChange("")
+                        vm.selectAlbum(albumId)
+                        originTab = LibraryTab.ALBUMS
+                        tab = LibraryTab.TRACKS
+                    }
+                    LibraryTab.ARTISTS -> ArtistsTab(vm, query) { name ->
+                        vm.onQueryChange("")
+                        vm.selectArtist(name)
+                        originTab = LibraryTab.ARTISTS
+                        tab = LibraryTab.TRACKS
+                    }
                 }
             }
         }
@@ -345,6 +366,7 @@ private fun TracksTab(
     recentIds: List<Long>,
     onOpenPlayer: () -> Unit,
     onOpenStudio: (Track) -> Unit,
+    onBackFromSelection: () -> Unit,
     onPlayNext: (Track) -> Unit,
     onAddToQueue: (Track) -> Unit
 ) {
@@ -531,7 +553,7 @@ private fun TracksTab(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .clickable(role = Role.Button) { vm.clearSelection() }
+                            .clickable(role = Role.Button, onClick = onBackFromSelection)
                             .padding(vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -642,7 +664,7 @@ private fun EmptyState(icon: ImageVector, title: String, subtitle: String) {
 }
 
 @Composable
-private fun AlbumsTab(vm: LibraryViewModel, query: String) {
+private fun AlbumsTab(vm: LibraryViewModel, query: String, onSelect: (Long) -> Unit) {
     val allAlbums = vm.albums
     val albums = remember(allAlbums, query) {
         if (query.isBlank()) allAlbums
@@ -669,7 +691,7 @@ private fun AlbumsTab(vm: LibraryViewModel, query: String) {
             Column(
                 modifier = Modifier
                     .cardSurface(18)
-                    .clickable(role = Role.Button) { vm.selectAlbum(album.albumId) }
+                    .clickable(role = Role.Button) { onSelect(album.albumId) }
                     .padding(8.dp)
             ) {
                 AlbumArt(
@@ -701,7 +723,7 @@ private fun AlbumsTab(vm: LibraryViewModel, query: String) {
 }
 
 @Composable
-private fun ArtistsTab(vm: LibraryViewModel, query: String) {
+private fun ArtistsTab(vm: LibraryViewModel, query: String, onSelect: (String) -> Unit) {
     val allArtists = vm.artists
     val artists = remember(allArtists, query) {
         if (query.isBlank()) allArtists
@@ -726,7 +748,7 @@ private fun ArtistsTab(vm: LibraryViewModel, query: String) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .cardSurface(18)
-                    .clickable(role = Role.Button) { vm.selectArtist(artist.name) }
+                    .clickable(role = Role.Button) { onSelect(artist.name) }
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
