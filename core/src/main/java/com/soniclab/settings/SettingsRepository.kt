@@ -19,6 +19,9 @@ import kotlinx.coroutines.flow.map
 
 private val Context.dataStore by preferencesDataStore(name = "soniclab_settings")
 
+// Pemisah antar-preset. Tidak memakai escape backslash agar aman disalin-tempel.
+private val LINE_BREAK: String = System.lineSeparator()
+
 /** Snapshot of every effect/playback setting, restored once at app start. */
 data class EffectSettings(
     val spatialMode: Int = 0,
@@ -310,7 +313,9 @@ class SettingsRepository(private val context: Context) {
     }
 
     private fun encodeBandGains(gains: Map<Int, Int>): String =
-        gains.entries.sortedBy { it.key }.joinToString(";") { "${it.key}:${it.value}" }
+        gains.entries.sortedBy { it.key }.joinToString(";") { entry ->
+            entry.key.toString() + ":" + entry.value.toString()
+        }
 
     private fun parseBandGains(raw: String?): Map<Int, Int> {
         if (raw.isNullOrBlank()) return emptyMap()
@@ -323,18 +328,18 @@ class SettingsRepository(private val context: Context) {
         }.toMap()
     }
 
-    private fun encodeUserPresets(presets: List<UserPreset>): String = presets.joinToString("
-") { p ->
-        val bands = p.bandGainsMb.entries.sortedBy { it.key }.joinToString(";") { "${it.key}:${it.value}" }
-        listOf(
-            p.id, p.name.replace("|", " ").replace("
-", " "), bands,
-            p.bassStrength, p.balance, p.trebleDb, p.spatialMode,
-            p.spatial3d, p.spatial8d, p.surround, p.spatialWidth,
-            p.rotationSeconds, p.panDepth, p.reverbWet, p.reverbRoom,
-            p.pitchSemitones, p.headroomDb
-        ).joinToString("|")
-    }
+    private fun encodeUserPresets(presets: List<UserPreset>): String =
+        presets.joinToString(LINE_BREAK) { p ->
+            val bands = encodeBandGains(p.bandGainsMb)
+            val safeName = p.name.replace("|", " ").replace(LINE_BREAK, " ")
+            listOf(
+                p.id, safeName, bands,
+                p.bassStrength, p.balance, p.trebleDb, p.spatialMode,
+                p.spatial3d, p.spatial8d, p.surround, p.spatialWidth,
+                p.rotationSeconds, p.panDepth, p.reverbWet, p.reverbRoom,
+                p.pitchSemitones, p.headroomDb
+            ).joinToString("|")
+        }
 
     private fun decodeUserPresets(raw: String?): List<UserPreset> = raw.orEmpty()
         .lineSequence()
