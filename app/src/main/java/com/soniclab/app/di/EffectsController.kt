@@ -8,30 +8,26 @@ package com.soniclab.app.di
 import com.soniclab.core.model.Preset
 import com.soniclab.player.AudioEqualizerBridge
 import com.soniclab.player.AudioGainBridge
-import com.soniclab.player.AudioReverbBridge
 import com.soniclab.player.AudioSpatialBridge
 import com.soniclab.player.AudioToneBridge
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlin.math.roundToInt
 
 /**
  * Software-only effects controller — the replacement for the old Android
- * AudioEffect (Equalizer/BassBoost/Virtualizer) engine. Everything now drives
- * the DSP processors inside the playback chain, so the 10-band EQ, bass
- * shelf and virtualizer:
+ * AudioEffect (Equalizer/BassBoost/Virtualizer) engine. Everything drives the
+ * DSP processors inside the playback chain, so the 10-band EQ and bass shelf
+ * behave identically on every device and work even before playback starts.
  *
- * - behave identically on every device (no per-device band counts or
- *   failed session attachments),
- * - work even before playback starts,
- * - never double up with the software chain (no more BassBoost + bass shelf).
- *
- * Mapping from the legacy preset fields:
+ * Sebuah preset hanya mengatur bagian yang dimilikinya:
  * - [Preset.bandGainsMb] -> 10-band peaking EQ (mB -> dB),
  * - [Preset.bassStrength] 0..1000 -> bass low-shelf 0..+8 dB,
- * - [Preset.virtualizerStrength] 0..1000 -> 3D widening width (0..0.8),
- * - [Preset.reverbEnabled] -> room reverb wet mix,
- * - [Preset.loudnessBoostDb] -> per-track gain stage.
+ * - [Preset.loudnessBoostDb] -> gain dasar per lagu.
+ *
+ * Reverb, 3D, 8D, HRTF, dan Surround dimiliki bagian menunya sendiri dan tidak
+ * disentuh oleh preset, sehingga memilih preset tidak mengubah pilihan tersebut.
  */
 class EffectsController {
 
@@ -60,24 +56,10 @@ class EffectsController {
         preset.bandGainsMb.forEach { (band, gainMb) ->
             AudioEqualizerBridge.setBandGain(band, gainMb)
         }
-        // Bass: 0..1000 -> 0..+8 dB low-shelf (keeps the preset's character
-        // without the old dual BassBoost path).
+        // Bass: 0..1000 -> 0..+8 dB low-shelf.
         AudioToneBridge.bassDb = (preset.bassStrength.coerceIn(0, 1000) / 1000f) * BASS_MAX_DB
-        // A preset is a complete recipe for the sections it drives: virtualizer
-        // turns 3D widening on when requested and off otherwise, so switching
-        // presets (or back to Flat) never leaves a stale effect running.
-        val width = (preset.virtualizerStrength.coerceIn(0, 1000) / 1000f) * VIRT_MAX_WIDTH
-        if (preset.virtualizerStrength > 0) {
-            AudioSpatialBridge.spatial3d = true
-            AudioSpatialBridge.widthStrength = width
-        } else {
-            AudioSpatialBridge.spatial3d = false
-        }
-        // Preset room reverb (Cinema/Jazz) and legacy loudness boost. Reverb is
-        // preset-driven too: 0 when the preset doesn't ask for it. The boost
-        // lives in baseGainDb so system toggles (auto-normalize, Direct mode)
-        // never wipe it.
-        AudioReverbBridge.wetMix = if (preset.reverbEnabled) REVERB_DEFAULT_WET else 0f
+        // The boost lives in baseGainDb so system toggles (auto-normalize,
+        // Direct mode) never wipe it.
         AudioGainBridge.baseGainDb = preset.loudnessBoostDb
         refreshState()
     }
@@ -97,8 +79,11 @@ class EffectsController {
     fun setVirtualizerStrength(strength: Short) {
         val v = strength.coerceIn(0, 1000)
         if (v > 0) {
-            AudioSpatialBridge.spatial3d = true
             AudioSpatialBridge.widthStrength = (v / 1000f) * VIRT_MAX_WIDTH
+            // Jangan menjatuhkan mode HRTF/8D yang sedang dipilih pengguna.
+            if (!AudioSpatialBridge.spatial3d && !AudioSpatialBridge.processor.hrtf) {
+                AudioSpatialBridge.spatial3d = true
+            }
         }
         _activePreset.value = null
         refreshState()
@@ -115,30 +100,27 @@ class EffectsController {
     }
 
     /**
-     * Returns the preset-driven sound to a clean baseline: zeros EQ bands,
-     * bass, preset reverb and the virtualizer's 3D widening. Balance, treble,
-     * 8D/Surround and the rest are owned by their own sections.
+     * Mengembalikan bagian EQ ke dasar bersih: band, bass, dan gain dasar dari
+     * preset. Reverb, 3D/8D/HRTF, balance, dan treble dimiliki bagian lain.
      */
     fun reset() {
         AudioEqualizerBridge.resetAll()
         AudioToneBridge.bassDb = 0f
-        AudioReverbBridge.wetMix = 0f
-        AudioSpatialBridge.spatial3d = false
+        AudioGainBridge.baseGainDb = 0f
         _activePreset.value = null
         refreshState()
     }
 
     private fun refreshState() {
         _bandGains.value = AudioEqualizerBridge.gainsMb()
-        _bassStrength.value = (AudioToneBridge.bassDb / BASS_MAX_DB * 1000f).toInt().coerceIn(0, 1000)
+        _bassStrength.value = (AudioToneBridge.bassDb / BASS_MAX_DB * 1000f).roundToInt().coerceIn(0, 1000)
         _virtualizerStrength.value =
-            (AudioSpatialBridge.widthStrength / VIRT_MAX_WIDTH * 1000f).toInt().coerceIn(0, 1000)
+            (AudioSpatialBridge.widthStrength / VIRT_MAX_WIDTH * 1000f).roundToInt().coerceIn(0, 1000)
     }
 
     companion object {
         private const val EqualizerBandCount = 10
         private const val BASS_MAX_DB = 8f
         private const val VIRT_MAX_WIDTH = 0.8f
-        private const val REVERB_DEFAULT_WET = 0.15f
     }
 }
