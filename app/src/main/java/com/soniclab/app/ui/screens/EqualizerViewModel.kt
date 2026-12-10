@@ -353,6 +353,7 @@ class EqualizerViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     /** Menyalakan reverb mengembalikan nilai terakhir; mematikan memaksa wetMix = 0. */
+    @JvmName("changeReverbEnabled")
     fun setReverbEnabled(enabled: Boolean) {
         reverbEnabled = enabled
 
