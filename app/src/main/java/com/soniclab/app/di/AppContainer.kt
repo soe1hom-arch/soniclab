@@ -28,6 +28,10 @@ import com.soniclab.playlist.PlaylistRepository
 import com.soniclab.settings.SettingsRepository
 import com.soniclab.toolkit.MediaCodecAudioToolkit
 import com.soniclab.visualizer.VisualizerEngine
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 
 /**
  * Manual dependency graph (no DI framework yet; swap for Hilt later if desired).
@@ -36,6 +40,12 @@ import com.soniclab.visualizer.VisualizerEngine
 class AppContainer(context: Context) {
 
     val appContext = context.applicationContext
+
+    /**
+     * Scope milik aplikasi untuk penyimpanan setelan. Tidak ikut dibatalkan saat
+     * sebuah ViewModel atau layar ditutup, sehingga penulisan tidak terputus.
+     */
+    val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     val libraryRepository: LibraryRepository = LibraryRepository(appContext)
     val playlistRepository: PlaylistRepository = PlaylistRepository(appContext)
@@ -61,9 +71,26 @@ class AppContainer(context: Context) {
     /**
      * Restores persisted effect/playback settings into the live bridges so
      * nothing resets when the app is closed and reopened.
+     *
+     * Urutan penting: EQ/preset dipulihkan lebih dulu, lalu bagian yang
+     * dimiliki menu lain (reverb, spatial, tone), agar tidak saling menimpa.
      */
     fun restoreSettings() {
         val s = kotlinx.coroutines.runBlocking { settingsRepository.loadEffectSettings() }
+
+        // 1) EQ, bass, dan preset.
+        val preset = com.soniclab.core.model.Preset.presets.firstOrNull { it.id == s.activePresetId }
+        if (preset != null) {
+            audioEffects.applyPreset(preset)
+        } else {
+            audioEffects.restoreCustom(
+                s.bandGains,
+                s.bassStrength.coerceIn(0, 1000).toShort(),
+                s.virtualizerStrength.coerceIn(0, 1000).toShort()
+            )
+        }
+
+        // 2) Bagian lain, di atas hasil EQ.
         AudioBalanceBridge.balance = s.balance
         AudioToneBridge.trebleDb = s.trebleDb
         AudioReverbBridge.wetMix = s.reverbWet
@@ -79,17 +106,6 @@ class AppContainer(context: Context) {
         AudioSpatialBridge.rotationSeconds = s.rotationSeconds
         AudioSpatialBridge.panDepth = s.panDepth
 
-        val preset = com.soniclab.core.model.Preset.presets.firstOrNull { it.id == s.activePresetId }
-        if (preset != null) {
-            audioEffects.applyPreset(preset)
-        } else {
-            audioEffects.restoreCustom(
-                s.bandGains,
-                s.bassStrength.coerceIn(0, 1000).toShort(),
-                s.virtualizerStrength.coerceIn(0, 1000).toShort()
-            )
-        }
-
         // The limiter is a permanent final safety stage. Keep reading the
         // legacy preference for migration compatibility, but do not disable it.
         AudioLimiterBridge.enabled = true
@@ -102,6 +118,16 @@ class AppContainer(context: Context) {
         // subsequent service rebuild will then use the final Hi-Res setting.
         playerController.setHiResOutput(s.hiResOutput)
         playerController.setDirectOutput(s.directOutputEnabled)
+
+        // Crossfade dan normalisasi otomatis ikut dipulihkan saat aplikasi dibuka.
+        val crossfadeSeconds = kotlinx.coroutines.runBlocking {
+            settingsRepository.crossfadeSeconds.first()
+        }
+        val autoNormalize = kotlinx.coroutines.runBlocking {
+            settingsRepository.autoNormalizeEnabled.first()
+        }
+        playerController.setCrossfadeMs(crossfadeSeconds * 1000L)
+        playerController.setAutoNormalize(autoNormalize)
 
         playerController.setPitchSemitones(s.pitchSemitones)
         playerController.setSpeed(s.playbackSpeed)

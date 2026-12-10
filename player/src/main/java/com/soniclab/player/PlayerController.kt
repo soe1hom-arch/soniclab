@@ -161,7 +161,12 @@ class PlayerController(
                 val connected = future.get()
                 controller = connected
                 connected.addListener(playerListener)
+
+                // syncFromController() menimpa pitchSemitones dengan nilai pemutar saat ini,
+                // jadi simpan dulu pitch yang diminta (hasil pemulihan setelan).
+                val desiredPitch = pitchSemitones
                 syncFromController()
+                pitchSemitones = desiredPitch
                 applyPlaybackParameters(requestedSpeed, pitchFactor())
 
                 val pending = pendingPlayback
@@ -327,7 +332,7 @@ class PlayerController(
 
     private fun semitonesFromPitch(pitch: Float): Float =
         if (pitch <= 0f) 0f else (12f * ln(pitch) / ln(2f)).roundTo2()
-    private fun Float.roundTo2(): Float = (this * 100f).toInt() / 100f
+    private fun Float.roundTo2(): Float = kotlin.math.round(this * 100f) / 100f
 
     fun playTrackFromIndex(index: Int) {
         val c = controller ?: return
