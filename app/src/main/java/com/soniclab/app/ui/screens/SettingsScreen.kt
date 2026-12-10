@@ -387,6 +387,14 @@ private fun SettingsCard(
             modifier = Modifier.padding(vertical = 6.dp),
             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
         )
+
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "SonicLab v${BuildConfig.VERSION_NAME} — About App",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+
+        )
         content()
     }
 }
