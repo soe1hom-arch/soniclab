@@ -6,23 +6,28 @@
 package com.soniclab.app.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.requiredWidth
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -34,37 +39,49 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.SurroundSound
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.soniclab.app.di.AppContainer
 import com.soniclab.app.ui.common.appViewModel
@@ -73,8 +90,25 @@ import com.soniclab.app.ui.theme.CyanAccent
 import com.soniclab.app.ui.theme.SurfaceVariantDark
 import com.soniclab.player.SpatialAudioProcessor
 import java.util.Locale
+import kotlin.math.roundToInt
 
 private data class ResetConfirm(val title: String, val body: String, val action: () -> Unit)
+
+private val VioletAccent = Color(0xFF8E7CFF)
+private const val EQ_MAX_MB = 1500f
+private const val EQ_STEP_MB = 50
+
+private fun formatBandDb(gainMb: Int): String =
+    if (gainMb == 0) "0" else String.format(Locale.US, "%+.1f", gainMb / 100f)
+
+private fun yToGainMb(y: Float, heightPx: Float, padPx: Float): Int {
+    val usable = (heightPx - 2f * padPx).coerceAtLeast(1f)
+    val fraction = ((y - padPx) / usable).coerceIn(0f, 1f)
+    val raw = (0.5f - fraction) * 2f * EQ_MAX_MB
+    val snapped = (raw / EQ_STEP_MB).roundToInt() * EQ_STEP_MB
+    val limit = EQ_MAX_MB.toInt()
+    return snapped.coerceIn(-limit, limit)
+}
 
 @Composable
 fun EqualizerScreen(container: AppContainer) {
@@ -115,6 +149,7 @@ fun EqualizerScreen(container: AppContainer) {
             Text(
                 "Equalizer",
                 style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
                 modifier = Modifier.weight(1f)
             )
             TextButton(onClick = {
@@ -127,12 +162,12 @@ fun EqualizerScreen(container: AppContainer) {
             }) { Text("Atur Ulang") }
         }
         Surface(
-            color = MaterialTheme.colorScheme.surfaceVariant,
-            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+            shape = RoundedCornerShape(18.dp),
             modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(Modifier.weight(1f)) {
@@ -161,7 +196,7 @@ fun EqualizerScreen(container: AppContainer) {
         if (directOutput) {
             Surface(
                 color = MaterialTheme.colorScheme.tertiaryContainer,
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)
             ) {
                 Row(
@@ -230,26 +265,32 @@ fun EqualizerScreen(container: AppContainer) {
                     ?: matchingUserPreset?.let { "Sesuai preset: ${it.name}" }
                     ?: "Penyetelan kustom",
                 style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary,
+                color = CyanAccent,
                 modifier = Modifier.padding(vertical = 4.dp)
             )
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 8.dp)) {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(vertical = 8.dp)
+            ) {
                 items(vm.presets) { p ->
-                    FilterChip(
+                    PresetCard(
+                        name = p.name,
                         selected = preset?.id == p.id,
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             vm.applyPreset(p)
-                        },
-                        label = { Text(p.name) }
+                        }
                     )
                 }
             }
-            EqVisualizer(
+            EqBandPanel(
                 gains = gains,
                 onBandChange = { band, gainMb -> vm.setBandGain(band, gainMb) }
             )
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+            ) {
                 Text("Preset Saya", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
                 TextButton(onClick = {
                     newPresetName = ""
@@ -260,13 +301,13 @@ fun EqualizerScreen(container: AppContainer) {
                 }
             }
             if (userPresets.isNotEmpty()) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     userPresets.forEach { userPreset ->
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                            FilterChip(
+                            PresetCard(
+                                name = userPreset.name,
                                 selected = matchingUserPreset?.id == userPreset.id,
                                 onClick = { vm.applyUserPreset(userPreset) },
-                                label = { Text(userPreset.name) },
                                 modifier = Modifier.weight(1f)
                             )
                             IconButton(onClick = { vm.deleteUserPreset(userPreset.id) }) {
@@ -286,7 +327,7 @@ fun EqualizerScreen(container: AppContainer) {
                 "Equalizer software 10-band — konsisten di semua perangkat dan langsung berlaku saat diputar.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp, bottom = 8.dp)
+                modifier = Modifier.padding(top = 8.dp, bottom = 8.dp)
             )
             ToneSlider(
                 label = "Bass",
@@ -360,25 +401,28 @@ fun EqualizerScreen(container: AppContainer) {
                 )
             }
         ) {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 8.dp)) {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(vertical = 8.dp)
+            ) {
                 items(
                     listOf(
                         SpatialAudioProcessor.MODE_OFF to "Mati",
                         SpatialAudioProcessor.MODE_3D to "3D",
                         SpatialAudioProcessor.MODE_8D to "8D",
-                        SpatialAudioProcessor.MODE_3D_8D to "8D + Tengah",
+                        SpatialAudioProcessor.MODE_3D_8D to "3D + 8D",
                         SpatialAudioProcessor.MODE_SURROUND to "Surround",
                         SpatialAudioProcessor.MODE_HRTF to "HRTF",
                         SpatialAudioProcessor.MODE_HRTF_8D to "HRTF + 8D"
                     )
                 ) { (mode, label) ->
-                    FilterChip(
+                    PresetCard(
+                        name = label,
                         selected = spatialMode == mode,
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             vm.selectSpatialMode(mode)
-                        },
-                        label = { Text(label) }
+                        }
                     )
                 }
             }
@@ -390,15 +434,33 @@ fun EqualizerScreen(container: AppContainer) {
             )
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
                 Text("3D (lebar stereo)", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
-                Switch(checked = spatial3d, onCheckedChange = vm::set3dEnabled)
+                Switch(
+                    checked = spatial3d,
+                    onCheckedChange = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        vm.set3dEnabled(it)
+                    }
+                )
             }
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
                 Text("8D (putaran kiri-kanan)", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
-                Switch(checked = spatial8d, onCheckedChange = vm::set8dEnabled)
+                Switch(
+                    checked = spatial8d,
+                    onCheckedChange = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        vm.set8dEnabled(it)
+                    }
+                )
             }
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
                 Text("Surround (gema ruang)", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
-                Switch(checked = surround, onCheckedChange = vm::setSurroundEnabled)
+                Switch(
+                    checked = surround,
+                    onCheckedChange = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        vm.setSurroundEnabled(it)
+                    }
+                )
             }
 
             if (spatial3d) {
@@ -456,7 +518,7 @@ fun EqualizerScreen(container: AppContainer) {
                 label = "Treble",
                 value = vm.trebleDb,
                 valueRange = -6f..6f,
-                valueText = String.format(Locale.US, "%+d dB", vm.trebleDb.toInt()),
+                valueText = String.format(Locale.US, "%+.1f dB", vm.trebleDb),
                 onValueChange = vm::updateTreble
             )
             Row(
@@ -500,7 +562,8 @@ fun EqualizerScreen(container: AppContainer) {
                 value = playerState.playbackPitch,
                 valueRange = -6f..6f,
                 valueText = String.format(Locale.US, "%+.0f st", playerState.playbackPitch),
-                onValueChange = vm::updatePitch
+                onValueChange = vm::updatePitch,
+                steps = 11
             )
         }
 
@@ -548,6 +611,43 @@ fun EqualizerScreen(container: AppContainer) {
 }
 
 @Composable
+private fun PresetCard(
+    name: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val shape = RoundedCornerShape(14.dp)
+    val borderColor = if (selected) CyanAccent else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+    val background = if (selected) CyanAccent.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+    val dotColor = if (selected) CyanAccent else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+    val textColor = if (selected) CyanAccent else MaterialTheme.colorScheme.onSurface
+    Row(
+        modifier = modifier
+            .clip(shape)
+            .background(background)
+            .border(1.dp, borderColor, shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            Modifier
+                .size(7.dp)
+                .clip(CircleShape)
+                .background(dotColor)
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            name,
+            style = MaterialTheme.typography.labelLarge,
+            color = textColor,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
 private fun OutputMeter(peakDb: Float, reductionDb: Float) {
     val normalized = ((peakDb + 60f) / 60f).coerceIn(0f, 1f)
     val peakLabel = if (peakDb <= -59.5f) "—" else String.format(Locale.US, "%.1f dBFS", peakDb)
@@ -559,12 +659,12 @@ private fun OutputMeter(peakDb: Float, reductionDb: Float) {
     Column(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text("Level output", style = MaterialTheme.typography.labelLarge)
-            Text(peakLabel, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+            Text(peakLabel, style = MaterialTheme.typography.labelMedium, color = CyanAccent)
         }
         LinearProgressIndicator(
             progress = { normalized },
             modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-            color = if (peakDb > -1f) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+            color = if (peakDb > -1f) MaterialTheme.colorScheme.error else CyanAccent
         )
         Text(reductionLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
@@ -582,13 +682,20 @@ private fun SettingSection(
 ) {
     var expanded by rememberSaveable { mutableStateOf(initiallyExpanded) }
     var helpExpanded by rememberSaveable { mutableStateOf(false) }
+    val sectionShape = RoundedCornerShape(20.dp)
+    val surfaceVariant = MaterialTheme.colorScheme.surfaceVariant
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
-            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .padding(vertical = 5.dp)
+            .clip(sectionShape)
+            .background(
+                Brush.verticalGradient(
+                    listOf(surfaceVariant.copy(alpha = 0.5f), surfaceVariant.copy(alpha = 0.25f))
+                )
+            )
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f), sectionShape)
+            .padding(horizontal = 14.dp, vertical = 10.dp)
     ) {
         Row(
             modifier = Modifier
@@ -597,7 +704,15 @@ private fun SettingSection(
                 .padding(vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(CyanAccent.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(icon, contentDescription = null, tint = CyanAccent, modifier = Modifier.size(20.dp))
+            }
             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                 Text(title, style = MaterialTheme.typography.titleMedium)
                 Text(
@@ -626,7 +741,7 @@ private fun SettingSection(
                         Icon(
                             Icons.Rounded.Info,
                             contentDescription = if (helpExpanded) "Sembunyikan penjelasan" else "Tampilkan penjelasan",
-                            tint = if (helpExpanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            tint = if (helpExpanded) CyanAccent else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
@@ -651,64 +766,260 @@ private fun SettingSection(
     }
 }
 
+private fun Path.appendSmooth(points: List<Offset>) {
+    for (i in 0 until points.size - 1) {
+        val p0 = points[maxOf(i - 1, 0)]
+        val p1 = points[i]
+        val p2 = points[i + 1]
+        val p3 = points[minOf(i + 2, points.size - 1)]
+        val c1 = Offset(p1.x + (p2.x - p0.x) / 6f, p1.y + (p2.y - p0.y) / 6f)
+        val c2 = Offset(p2.x - (p3.x - p1.x) / 6f, p2.y - (p3.y - p1.y) / 6f)
+        cubicTo(c1.x, c1.y, c2.x, c2.y, p2.x, p2.y)
+    }
+}
+
+/** Kurva respons frekuensi: garis halus melalui 10 band, dengan isian gradien. */
+@Composable
+private fun EqCurve(gains: List<Int>, modifier: Modifier = Modifier) {
+    val gridColor = MaterialTheme.colorScheme.outlineVariant
+    val labelColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+    val labelStyle = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp)
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(132.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            val n = gains.size
+            if (n < 2) return@Canvas
+            val w = size.width
+            val h = size.height
+            val vPad = 14.dp.toPx()
+            val centerY = h / 2f
+            val half = centerY - vPad
+            val dash = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
+
+            listOf(-1f, -0.5f, 0.5f, 1f).forEach { f ->
+                val y = centerY - f * half
+                drawLine(
+                    color = gridColor.copy(alpha = 0.35f),
+                    start = Offset(0f, y),
+                    end = Offset(w, y),
+                    strokeWidth = 1f,
+                    pathEffect = dash
+                )
+            }
+            drawLine(
+                color = gridColor.copy(alpha = 0.9f),
+                start = Offset(0f, centerY),
+                end = Offset(w, centerY),
+                strokeWidth = 1.5f.dp.toPx()
+            )
+
+            val points = gains.mapIndexed { i, g ->
+                Offset(
+                    w * (i + 0.5f) / n,
+                    centerY - (g / EQ_MAX_MB).coerceIn(-1f, 1f) * half
+                )
+            }
+
+            val curve = Path().apply {
+                moveTo(points.first().x, points.first().y)
+                appendSmooth(points)
+            }
+            val fill = Path().apply {
+                moveTo(points.first().x, centerY)
+                lineTo(points.first().x, points.first().y)
+                appendSmooth(points)
+                lineTo(points.last().x, centerY)
+                close()
+            }
+
+            drawPath(
+                path = fill,
+                brush = Brush.verticalGradient(
+                    listOf(
+                        CyanAccent.copy(alpha = 0.28f),
+                        Color.Transparent,
+                        VioletAccent.copy(alpha = 0.22f)
+                    )
+                )
+            )
+
+            val lineBrush = Brush.horizontalGradient(listOf(CyanAccent, VioletAccent))
+            drawPath(
+                path = curve,
+                brush = lineBrush,
+                alpha = 0.25f,
+                style = Stroke(width = 8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            )
+            drawPath(
+                path = curve,
+                brush = lineBrush,
+                style = Stroke(width = 2.5f.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            )
+            points.forEach { p ->
+                drawCircle(color = Color.White.copy(alpha = 0.9f), radius = 3.dp.toPx(), center = p)
+            }
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxHeight()
+                .padding(start = 6.dp, top = 4.dp, bottom = 4.dp),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text("+15", style = labelStyle, color = labelColor)
+            Text("0", style = labelStyle, color = labelColor)
+            Text("-15", style = labelStyle, color = labelColor)
+        }
+    }
+}
+
 /**
- * 10-band EQ: a row of vertical sliders, boost up, cut down.
- * Frequencies shown as 31 Hz … 16 kHz (the software EQ band centers).
+ * Slider vertikal satu band: tarik untuk mengatur, ketuk untuk melompat,
+ * ketuk dua kali untuk kembali ke 0 dB. Langkah 0,5 dB, haptic saat melewati 0.
  */
 @Composable
-private fun EqVisualizer(
+private fun BandSlider(
+    gainMb: Int,
+    freqLabel: String,
+    onGainChange: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val haptic = LocalHapticFeedback.current
+    val latestGain by rememberUpdatedState(gainMb)
+    val latestOnChange by rememberUpdatedState(onGainChange)
+    val trackColor = MaterialTheme.colorScheme.outlineVariant
+    val description = "Band " + freqLabel + " Hz"
+    val stateText = formatBandDb(gainMb) + " dB"
+
+    fun commit(newGain: Int) {
+        if (newGain == latestGain) return
+        if (newGain == 0) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        latestOnChange(newGain)
+    }
+
+    Canvas(
+        modifier = modifier
+            .height(170.dp)
+            .pointerInput(Unit) {
+                val pad = 14.dp.toPx()
+                detectTapGestures(
+                    onDoubleTap = { commit(0) },
+                    onTap = { offset -> commit(yToGainMb(offset.y, size.height.toFloat(), pad)) }
+                )
+            }
+            .pointerInput(Unit) {
+                val pad = 14.dp.toPx()
+                detectVerticalDragGestures { change, _ ->
+                    change.consume()
+                    commit(yToGainMb(change.position.y, size.height.toFloat(), pad))
+                }
+            }
+            .semantics {
+                contentDescription = description
+                stateDescription = stateText
+            }
+    ) {
+        val w = size.width
+        val h = size.height
+        val pad = 14.dp.toPx()
+        val cx = w / 2f
+        val centerY = h / 2f
+        val top = pad
+        val bottom = h - pad
+        val thumbY = centerY - (gainMb / EQ_MAX_MB) * ((bottom - top) / 2f)
+        val tint = if (gainMb >= 0) CyanAccent else VioletAccent
+
+        drawLine(
+            color = trackColor.copy(alpha = 0.6f),
+            start = Offset(cx, top),
+            end = Offset(cx, bottom),
+            strokeWidth = 4.dp.toPx(),
+            cap = StrokeCap.Round
+        )
+        drawLine(
+            color = trackColor,
+            start = Offset(cx - 9.dp.toPx(), centerY),
+            end = Offset(cx + 9.dp.toPx(), centerY),
+            strokeWidth = 1.5f.dp.toPx()
+        )
+        if (gainMb != 0) {
+            drawLine(
+                color = tint,
+                start = Offset(cx, centerY),
+                end = Offset(cx, thumbY),
+                strokeWidth = 4.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+        }
+        val thumbCenter = Offset(cx, thumbY)
+        drawCircle(
+            color = tint.copy(alpha = if (gainMb != 0) 0.25f else 0.12f),
+            radius = 13.dp.toPx(),
+            center = thumbCenter
+        )
+        drawCircle(color = tint, radius = 7.dp.toPx(), center = thumbCenter)
+        drawCircle(color = Color.White.copy(alpha = 0.9f), radius = 2.5f.dp.toPx(), center = thumbCenter)
+    }
+}
+
+@Composable
+private fun EqBandPanel(
     gains: List<Int>,
     onBandChange: (band: Int, gainMb: Int) -> Unit
 ) {
     val freqs = listOf("31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k")
-    Column {
-        Text(
-            "Geser ke samping untuk melihat semua band",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 8.dp)
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 6.dp, bottom = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            verticalAlignment = Alignment.Bottom
-        ) {
+    val smallStyle = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp)
+    val neutral = MaterialTheme.colorScheme.onSurfaceVariant
+    Column(Modifier.fillMaxWidth()) {
+        EqCurve(gains = gains, modifier = Modifier.padding(top = 8.dp))
+        Row(Modifier.fillMaxWidth().padding(top = 8.dp)) {
             gains.forEachIndexed { band, gainMb ->
+                val freq = freqs.getOrElse(band) { "" }
+                val valueColor = when {
+                    gainMb == 0 -> neutral
+                    gainMb > 0 -> CyanAccent
+                    else -> VioletAccent
+                }
                 Column(
-                    modifier = Modifier.width(48.dp),
+                    modifier = Modifier.weight(1f),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Text(
-                        String.format(Locale.US, "%+d", gainMb / 100),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (gainMb == 0) MaterialTheme.colorScheme.onSurfaceVariant else CyanAccent
+                        formatBandDb(gainMb),
+                        style = smallStyle,
+                        color = valueColor,
+                        maxLines = 1,
+                        softWrap = false,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
                     )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(150.dp)
-                            .clipToBounds(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Slider(
-                            value = gainMb.toFloat(),
-                            onValueChange = { onBandChange(band, it.toInt()) },
-                            valueRange = -1500f..1500f,
-                            modifier = Modifier
-                                .requiredWidth(150.dp)
-                                .height(48.dp)
-                                .rotate(270f)
-                                .semantics { contentDescription = "Band ${freqs[band]} Hz" }
-                        )
-                    }
+                    BandSlider(
+                        gainMb = gainMb,
+                        freqLabel = freq,
+                        onGainChange = { onBandChange(band, it) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
                     Text(
-                        freqs[band],
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        freq,
+                        style = smallStyle,
+                        color = neutral,
+                        maxLines = 1,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
             }
         }
+        Text(
+            "Tarik band untuk mengatur. Ketuk dua kali untuk kembali ke 0 dB.",
+            style = MaterialTheme.typography.bodySmall,
+            color = neutral,
+            modifier = Modifier.padding(top = 6.dp)
+        )
     }
 }
 
@@ -718,7 +1029,8 @@ private fun ToneSlider(
     value: Float,
     valueRange: ClosedFloatingPointRange<Float>,
     valueText: String,
-    onValueChange: (Float) -> Unit
+    onValueChange: (Float) -> Unit,
+    steps: Int = 0
 ) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
@@ -733,6 +1045,12 @@ private fun ToneSlider(
             value = value,
             onValueChange = onValueChange,
             valueRange = valueRange,
+            steps = steps,
+            colors = SliderDefaults.colors(
+                thumbColor = CyanAccent,
+                activeTrackColor = CyanAccent,
+                inactiveTrackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+            ),
             modifier = Modifier.weight(1f)
         )
         Text(
@@ -741,7 +1059,7 @@ private fun ToneSlider(
             color = CyanAccent,
             modifier = Modifier
                 .padding(start = 8.dp)
-                .background(SurfaceVariantDark, RoundedCornerShape(6.dp))
+                .background(SurfaceVariantDark, RoundedCornerShape(8.dp))
                 .padding(horizontal = 8.dp, vertical = 3.dp)
         )
     }
