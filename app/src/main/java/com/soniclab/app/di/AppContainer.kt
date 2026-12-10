@@ -31,6 +31,7 @@ import com.soniclab.visualizer.VisualizerEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 
 /**
  * Manual dependency graph (no DI framework yet; swap for Hilt later if desired).
@@ -111,6 +112,16 @@ class AppContainer(context: Context) {
         // subsequent service rebuild will then use the final Hi-Res setting.
         playerController.setHiResOutput(s.hiResOutput)
         playerController.setDirectOutput(s.directOutputEnabled)
+
+        // Crossfade dan normalisasi otomatis ikut dipulihkan saat aplikasi dibuka.
+        val crossfadeSeconds = kotlinx.coroutines.runBlocking {
+            settingsRepository.crossfadeSeconds.first()
+        }
+        val autoNormalize = kotlinx.coroutines.runBlocking {
+            settingsRepository.autoNormalizeEnabled.first()
+        }
+        playerController.setCrossfadeMs(crossfadeSeconds * 1000L)
+        playerController.setAutoNormalize(autoNormalize)
 
         playerController.setPitchSemitones(s.pitchSemitones)
         playerController.setSpeed(s.playbackSpeed)
