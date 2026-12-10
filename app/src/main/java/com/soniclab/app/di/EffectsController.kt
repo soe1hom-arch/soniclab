@@ -10,6 +10,7 @@ import com.soniclab.player.AudioEqualizerBridge
 import com.soniclab.player.AudioGainBridge
 import com.soniclab.player.AudioSpatialBridge
 import com.soniclab.player.AudioToneBridge
+import com.soniclab.player.SpatialAudioProcessor
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -18,8 +19,8 @@ import kotlin.math.roundToInt
 /**
  * Software-only effects controller — the replacement for the old Android
  * AudioEffect (Equalizer/BassBoost/Virtualizer) engine. Everything drives the
- * DSP processors inside the playback chain, so the 10-band EQ and bass shelf
- * behave identically on every device and work even before playback starts.
+ * DSP processors inside the playback chain, so the 10-band EQ and bass
+ * shelf behave identically on every device and work even before playback starts.
  *
  * Sebuah preset hanya mengatur bagian yang dimilikinya:
  * - [Preset.bandGainsMb] -> 10-band peaking EQ (mB -> dB),
@@ -80,8 +81,11 @@ class EffectsController {
         val v = strength.coerceIn(0, 1000)
         if (v > 0) {
             AudioSpatialBridge.widthStrength = (v / 1000f) * VIRT_MAX_WIDTH
-            // Jangan menjatuhkan mode HRTF/8D yang sedang dipilih pengguna.
-            if (!AudioSpatialBridge.spatial3d && !AudioSpatialBridge.processor.hrtf) {
+            // Jangan menjatuhkan mode preset spasial (8D/HRTF/dll.) yang sedang dipilih.
+            val mode = AudioSpatialBridge.mode
+            val modeIsFree = mode == SpatialAudioProcessor.MODE_OFF ||
+                mode == SpatialAudioProcessor.MODE_CUSTOM
+            if (!AudioSpatialBridge.spatial3d && modeIsFree) {
                 AudioSpatialBridge.spatial3d = true
             }
         }
