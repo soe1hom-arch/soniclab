@@ -347,9 +347,9 @@ fun EqualizerScreen(container: AppContainer) {
 
         SettingSection(
             title = "Mode 3D / 8D",
-            subtitle = "Efek ruang: pilih prasetel atau racik sendiri 3D, 8D & Surround",
+            subtitle = "Efek ruang: pilih prasetel atau racik sendiri 3D, 8D, Surround & HRTF",
             icon = Icons.Rounded.SurroundSound,
-            help = "3D memperlebar panggung stereo. 8D menggerakkan suara kiri-kanan. Surround menambahkan gema ruang. Gunakan intensitas sedang karena nilai tinggi dapat membuat vokal menjauh atau suara terasa pecah.",
+            help = "3D memperlebar panggung stereo. 8D menggerakkan suara kiri-kanan. Surround menambahkan gema ruang. HRTF membuat suara terasa datang dari ruang di sekitar kepala (gunakan headphone), dan HRTF + 8D memutarnya mengelilingi kepala. Gunakan intensitas sedang karena nilai tinggi dapat membuat vokal menjauh atau suara terasa pecah.",
             initiallyExpanded = false,
             onReset = {
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -367,7 +367,9 @@ fun EqualizerScreen(container: AppContainer) {
                         SpatialAudioProcessor.MODE_3D to "3D",
                         SpatialAudioProcessor.MODE_8D to "8D",
                         SpatialAudioProcessor.MODE_3D_8D to "8D + Tengah",
-                        SpatialAudioProcessor.MODE_SURROUND to "Surround"
+                        SpatialAudioProcessor.MODE_SURROUND to "Surround",
+                        SpatialAudioProcessor.MODE_HRTF to "HRTF",
+                        SpatialAudioProcessor.MODE_HRTF_8D to "HRTF + 8D"
                     )
                 ) { (mode, label) ->
                     FilterChip(
@@ -416,13 +418,15 @@ fun EqualizerScreen(container: AppContainer) {
                     valueText = "${rotationSeconds.toInt()} dtk/putaran",
                     onValueChange = vm::updateRotationSeconds
                 )
-                ToneSlider(
-                    label = "Kedalaman Pan 8D",
-                    value = panDepth,
-                    valueRange = 0.1f..1f,
-                    valueText = "${(panDepth * 100).toInt()}%",
-                    onValueChange = vm::updatePanDepth
-                )
+                if (spatialMode != SpatialAudioProcessor.MODE_HRTF_8D) {
+                    ToneSlider(
+                        label = "Kedalaman Pan 8D",
+                        value = panDepth,
+                        valueRange = 0.1f..1f,
+                        valueText = "${(panDepth * 100).toInt()}%",
+                        onValueChange = vm::updatePanDepth
+                    )
+                }
             }
         }
 
