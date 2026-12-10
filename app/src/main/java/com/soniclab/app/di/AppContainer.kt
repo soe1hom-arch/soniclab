@@ -28,6 +28,9 @@ import com.soniclab.playlist.PlaylistRepository
 import com.soniclab.settings.SettingsRepository
 import com.soniclab.toolkit.MediaCodecAudioToolkit
 import com.soniclab.visualizer.VisualizerEngine
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 
 /**
  * Manual dependency graph (no DI framework yet; swap for Hilt later if desired).
@@ -36,6 +39,12 @@ import com.soniclab.visualizer.VisualizerEngine
 class AppContainer(context: Context) {
 
     val appContext = context.applicationContext
+
+    /**
+     * Scope milik aplikasi untuk penyimpanan setelan. Tidak ikut dibatalkan saat
+     * sebuah ViewModel atau layar ditutup, sehingga penulisan tidak terputus.
+     */
+    val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     val libraryRepository: LibraryRepository = LibraryRepository(appContext)
     val playlistRepository: PlaylistRepository = PlaylistRepository(appContext)
