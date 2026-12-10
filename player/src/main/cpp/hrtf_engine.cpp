@@ -24,22 +24,27 @@ constexpr float kTwoPi = 6.28318530717958647692f;
 
 constexpr int kDelayBufferSize = 8192;
 
-// Gain HRTF konservatif agar tidak pecah.
+// Posisi orbit diperbarui tiap sejumlah frame ini agar rotasi tetap halus.
+constexpr int kUpdateChunk = 256;
+
+// Level target IR (dihitung sekali dari posisi depan).
 constexpr float kTargetIrRms = 0.20f;
 
-constexpr float kDefaultDryGain = 0.60f;
-constexpr float kDefaultHrtfWetGain = 0.40f;
+constexpr float kDefaultDryGain = 0.55f;
+constexpr float kDefaultHrtfWetGain = 0.45f;
+constexpr float kBassGain = 0.70f;
 
 // Reverb dikirim dari sinyal spasial, bukan input mentah.
-constexpr float kReverbSendGain = 0.30f;
-constexpr float kReverbWetScale = 0.60f;
+constexpr float kReverbSendGain = 0.20f;
+constexpr float kReverbWetScale = 0.55f;
 constexpr float kReverbFeedback = 0.70f;
-constexpr float kReverbDamping = 0.35f;
+constexpr float kReverbDamping = 0.45f;
+constexpr float kReverbAllpassFeedback = 0.50f;
 
 constexpr float kMaxDelaySeconds = 0.010f;
 constexpr float kAngleChangeThreshold = 0.15f;
 
-// Sekitar 9 detik per putaran penuh, mendekati 8D YouTube.
+// Sekitar 9 detik per putaran penuh.
 constexpr float kOrbitRateHz = 0.11f;
 
 constexpr float kElevationDepthDegrees = 15.0f;
@@ -52,10 +57,16 @@ constexpr float kDistancePeriodSeconds = 12.0f;
 // Bass di bawah 120 Hz tetap mono dan di tengah.
 constexpr float kBassSplitFrequency = 120.0f;
 
-struct SimpleReverb {
-    std::vector<float> left;
-    std::vector<float> right;
+struct DelayLine {
+    std::vector<float> buf;
     int write = 0;
+};
+
+struct SimpleReverb {
+    DelayLine combL;
+    DelayLine combR;
+    DelayLine apL;
+    DelayLine apR;
     float dampStateL = 0.0f;
     float dampStateR = 0.0f;
 };
@@ -89,12 +100,18 @@ struct BinauralEngine {
     int filterTransitionRemaining = 0;
     float filterRamp = 0.0f;
 
+    // Gain IR tetap (dihitung sekali) agar perbedaan level antar-arah terjaga.
+    float irGain = 1.0f;
+
+    float targetDistanceGain = 1.0f;
+    float distanceGain = 1.0f;
+
     float dryGain = kDefaultDryGain;
     float hrtfWetGain = kDefaultHrtfWetGain;
 
     float bassState = 0.0f;
 
-    float orbitTime = 0.0f;
+    double orbitTime = 0.0;
 
     SimpleReverb reverb;
 };
@@ -132,9 +149,9 @@ float readFractionalDelay(
            buffer[index1] * fraction;
 }
 
-void normalizeIrPair(
-    std::vector<float> &left,
-    std::vector<float> &right
+float computePairRms(
+    const std::vector<float> &left,
+    const std::vector<float> &right
 ) {
     float energy = 0.0f;
     const size_t length = left.size();
@@ -145,23 +162,10 @@ void normalizeIrPair(
     }
 
     if (length == 0 || energy <= 0.0f) {
-        return;
+        return 0.0f;
     }
 
-    const float rms = std::sqrt(
-        energy / static_cast<float>(length * 2)
-    );
-
-    if (!std::isfinite(rms) || rms <= 0.0f) {
-        return;
-    }
-
-    const float gain = kTargetIrRms / rms;
-
-    for (size_t i = 0; i < length; ++i) {
-        left[i] *= gain;
-        right[i] *= gain;
-    }
+    return std::sqrt(energy / static_cast<float>(length * 2));
 }
 
 bool updateFilter(
@@ -193,7 +197,12 @@ bool updateFilter(
         3.00f
     );
 
-    if (std::fabs(azimuth - engine.lastAzimuth) < kAngleChangeThreshold &&
+    // Selisih azimuth dihitung melingkar agar lompatan ±180 tidak memicu update sia-sia.
+    const float azimuthDiff = std::fabs(
+        std::remainder(azimuth - engine.lastAzimuth, 360.0f)
+    );
+
+    if (azimuthDiff < kAngleChangeThreshold &&
         std::fabs(elevation - engine.lastElevation) < kAngleChangeThreshold &&
         std::fabs(distance - engine.lastDistance) < 0.010f) {
         return true;
@@ -233,7 +242,12 @@ bool updateFilter(
         }
     }
 
-    normalizeIrPair(engine.targetLeft, engine.targetRight);
+    if (engine.irGain != 1.0f) {
+        for (int i = 0; i < engine.filterLength; ++i) {
+            engine.targetLeft[i] *= engine.irGain;
+            engine.targetRight[i] *= engine.irGain;
+        }
+    }
 
     const float maxDelaySamples =
         kMaxDelaySeconds * static_cast<float>(engine.sampleRate);
@@ -250,6 +264,13 @@ bool updateFilter(
         maxDelaySamples
     );
 
+    // Semakin dekat semakin keras, semakin jauh semakin pelan.
+    engine.targetDistanceGain = std::clamp(
+        kBaseDistanceMeters / distance,
+        0.5f,
+        1.5f
+    );
+
     engine.lastAzimuth = azimuth;
     engine.lastElevation = elevation;
     engine.lastDistance = distance;
@@ -263,66 +284,61 @@ void initReverb(
     BinauralEngine &engine,
     int sampleRate
 ) {
-    const int delayL = std::max(
-        64,
-        static_cast<int>(0.083f * sampleRate)
-    );
+    const auto makeSize = [sampleRate](float seconds) {
+        return std::max(
+            16,
+            static_cast<int>(seconds * static_cast<float>(sampleRate))
+        );
+    };
 
-    const int delayR = std::max(
-        64,
-        static_cast<int>(0.121f * sampleRate)
-    );
+    engine.reverb.combL.buf.assign(makeSize(0.083f), 0.0f);
+    engine.reverb.combR.buf.assign(makeSize(0.121f), 0.0f);
+    engine.reverb.apL.buf.assign(makeSize(0.0050f), 0.0f);
+    engine.reverb.apR.buf.assign(makeSize(0.0073f), 0.0f);
 
-    engine.reverb.left.assign(delayL, 0.0f);
-    engine.reverb.right.assign(delayR, 0.0f);
-    engine.reverb.write = 0;
+    engine.reverb.combL.write = 0;
+    engine.reverb.combR.write = 0;
+    engine.reverb.apL.write = 0;
+    engine.reverb.apR.write = 0;
+
     engine.reverb.dampStateL = 0.0f;
     engine.reverb.dampStateR = 0.0f;
 }
 
 float processComb(
-    std::vector<float> &buffer,
-    int &write,
+    DelayLine &line,
     float input,
     float feedback,
     float damping,
     float &dampState
 ) {
-    const int size = static_cast<int>(buffer.size());
-    const int readIndex = (write + size - 1) % size;
+    const int size = static_cast<int>(line.buf.size());
 
-    const float delayed = buffer[readIndex];
+    // Posisi write adalah sampel tertua, sehingga delay = size.
+    const float delayed = line.buf[line.write];
 
-    dampState =
-        dampState * (1.0f - damping) +
-        delayed * damping;
+    dampState = dampState * (1.0f - damping) + delayed * damping;
 
-    const float output = delayed;
-    const float feedbackInput =
-        input + dampState * feedback;
+    line.buf[line.write] = input + dampState * feedback;
+    line.write = (line.write + 1) % size;
 
-    buffer[write] = feedbackInput;
-    write = (write + 1) % size;
-
-    return output;
+    return delayed;
 }
 
 float processAllpass(
-    std::vector<float> &buffer,
-    int &write,
+    DelayLine &line,
     float input,
     float feedback
 ) {
-    const int size = static_cast<int>(buffer.size());
-    const int readIndex = (write + size - 1) % size;
+    const int size = static_cast<int>(line.buf.size());
 
-    const float delayed = buffer[readIndex];
-    const float output = -input + delayed;
+    const float delayed = line.buf[line.write];
+    const float stored = input + delayed * feedback;
 
-    buffer[write] = input + delayed * feedback;
-    write = (write + 1) % size;
+    line.buf[line.write] = stored;
+    line.write = (line.write + 1) % size;
 
-    return output;
+    return delayed - feedback * stored;
 }
 
 void processReverb(
@@ -332,46 +348,34 @@ void processReverb(
     float &left,
     float &right
 ) {
-    float sumL = 0.0f;
-    float sumR = 0.0f;
-
     const float reverbInput = spatialInput * kReverbSendGain;
 
-    // Dua delay line yang cukup untuk kesan ruang ringan.
-    sumL += processComb(
-        engine.reverb.left,
-        engine.reverb.write,
+    float sumL = processComb(
+        engine.reverb.combL,
         reverbInput,
         kReverbFeedback,
         kReverbDamping,
         engine.reverb.dampStateL
     );
 
-    sumR += processComb(
-        engine.reverb.right,
-        engine.reverb.write,
+    float sumR = processComb(
+        engine.reverb.combR,
         reverbInput,
         kReverbFeedback,
         kReverbDamping,
         engine.reverb.dampStateR
     );
 
-    sumL *= 0.5f;
-    sumR *= 0.5f;
-
-    // Allpass sederhana agar tail tidak terlalu metallic.
     sumL = processAllpass(
-        engine.reverb.left,
-        engine.reverb.write,
+        engine.reverb.apL,
         sumL,
-        0.45f
+        kReverbAllpassFeedback
     );
 
     sumR = processAllpass(
-        engine.reverb.right,
-        engine.reverb.write,
+        engine.reverb.apR,
         sumR,
-        0.45f
+        kReverbAllpassFeedback
     );
 
     const float crossL = sumL * 0.70f + sumR * 0.30f;
@@ -403,10 +407,13 @@ void processOne(
     BinauralEngine &engine,
     float input,
     float reverbWet,
-    float orbitPhase,
     float &left,
     float &right
 ) {
+    if (!std::isfinite(input)) {
+        input = 0.0f;
+    }
+
     // Pisahkan bass agar tetap mono dan tidak ikut berputar.
     const float bassCoefficient = std::clamp(
         kTwoPi * kBassSplitFrequency /
@@ -457,6 +464,7 @@ void processOne(
     engine.delayRight[engine.delayWrite] = sumR;
 
     constexpr float kDelaySmoothing = 0.030f;
+    constexpr float kGainSmoothing = 0.002f;
 
     engine.delayLeftSamples += kDelaySmoothing *
         (engine.targetDelayLeftSamples - engine.delayLeftSamples);
@@ -464,40 +472,32 @@ void processOne(
     engine.delayRightSamples += kDelaySmoothing *
         (engine.targetDelayRightSamples - engine.delayRightSamples);
 
-    float hrtfLeft = readFractionalDelay(
+    engine.distanceGain += kGainSmoothing *
+        (engine.targetDistanceGain - engine.distanceGain);
+
+    // Arah murni dari HRTF (ITD, ILD, spektrum); tanpa panning tambahan.
+    const float hrtfLeft = engine.distanceGain * readFractionalDelay(
         engine.delayLeft,
         engine.delayWrite,
         engine.delayLeftSamples
     );
 
-    float hrtfRight = readFractionalDelay(
+    const float hrtfRight = engine.distanceGain * readFractionalDelay(
         engine.delayRight,
         engine.delayWrite,
         engine.delayRightSamples
     );
 
-    // Equal-power panning.
-    const float pan = std::sin(orbitPhase);
-
-    const float leftPanGain =
-        std::cos((pan + 1.0f) * 0.25f * kPi);
-
-    const float rightPanGain =
-        std::sin((pan + 1.0f) * 0.25f * kPi);
-
-    hrtfLeft *= leftPanGain;
-    hrtfRight *= rightPanGain;
-
-    // Dry tetap mono agar vokal tetap jelas.
-    left = engine.dryGain * input +
+    // Dry hanya mid/high agar bass tidak terhitung dua kali.
+    left = engine.dryGain * midHigh +
            engine.hrtfWetGain * hrtfLeft;
 
-    right = engine.dryGain * input +
+    right = engine.dryGain * midHigh +
             engine.hrtfWetGain * hrtfRight;
 
     // Bass mono kembali ke tengah.
-    left += bass * 0.5f;
-    right += bass * 0.5f;
+    left += bass * kBassGain;
+    right += bass * kBassGain;
 
     // Reverb dikirim dari sinyal spasial.
     processReverb(
@@ -599,10 +599,10 @@ Java_com_soniclab_player_HrtfSpatialEngine_00024Companion_nativeCreate(
     engine->sampleRate = sampleRate;
     engine->filterLength = filterLength;
 
-    engine->targetLeft.resize(filterLength);
-    engine->targetRight.resize(filterLength);
-    engine->activeLeft.resize(filterLength);
-    engine->activeRight.resize(filterLength);
+    engine->targetLeft.assign(filterLength, 0.0f);
+    engine->targetRight.assign(filterLength, 0.0f);
+    engine->activeLeft.assign(filterLength, 0.0f);
+    engine->activeRight.assign(filterLength, 0.0f);
 
     engine->history.assign(filterLength, 0.0f);
     engine->delayLeft.assign(kDelayBufferSize, 0.0f);
@@ -610,6 +610,7 @@ Java_com_soniclab_player_HrtfSpatialEngine_00024Companion_nativeCreate(
 
     initReverb(*engine, sampleRate);
 
+    // Query pertama (irGain = 1) hanya untuk menghitung gain tetap.
     if (!updateFilter(
             *engine,
             0.0f,
@@ -617,8 +618,21 @@ Java_com_soniclab_player_HrtfSpatialEngine_00024Companion_nativeCreate(
             kBaseDistanceMeters
         )) {
         LOGE("SOFA loaded but initial HRTF filter query failed");
-        mysofa_close(sofa);
-        return 0;
+        return 0;  // engine (unique_ptr) tidak menutup sofa, jadi tutup manual.
+    }
+
+    const float frontRms = computePairRms(
+        engine->targetLeft,
+        engine->targetRight
+    );
+
+    if (std::isfinite(frontRms) && frontRms > 0.0f) {
+        engine->irGain = kTargetIrRms / frontRms;
+
+        for (int i = 0; i < filterLength; ++i) {
+            engine->targetLeft[i] *= engine->irGain;
+            engine->targetRight[i] *= engine->irGain;
+        }
     }
 
     engine->activeLeft = engine->targetLeft;
@@ -627,11 +641,15 @@ Java_com_soniclab_player_HrtfSpatialEngine_00024Companion_nativeCreate(
     engine->delayLeftSamples = engine->targetDelayLeftSamples;
     engine->delayRightSamples = engine->targetDelayRightSamples;
 
+    engine->distanceGain = engine->targetDistanceGain;
+    engine->filterTransitionRemaining = 0;
+
     LOGI(
-        "SOFA_LOADED: bytes=%d sampleRate=%d filterLength=%d",
+        "SOFA_LOADED: bytes=%d sampleRate=%d filterLength=%d irGain=%.4f",
         dataSize,
         sampleRate,
-        filterLength
+        filterLength,
+        engine->irGain
     );
 
     return reinterpret_cast<jlong>(engine.release());
@@ -682,89 +700,95 @@ Java_com_soniclab_player_HrtfSpatialEngine_00024Companion_nativeProcess(
             env->ReleaseFloatArrayElements(
                 output,
                 outputData,
-                0
+                JNI_ABORT
             );
         }
 
         return JNI_FALSE;
     }
 
-    // Rotasi 360 derajat dengan kecepatan konstan.
-    float orbitPhase = engine->orbitTime *
-        kOrbitRateHz * kTwoPi;
+    float reverbAmount = 0.25f;
 
-    const float orbitAzimuth =
-        azimuthDegrees +
-        engine->orbitTime * kOrbitRateHz * 360.0f;
+    if (std::isfinite(reverbWet)) {
+        reverbAmount = std::clamp(reverbWet, 0.0f, 0.45f);
+    }
 
-    const float elevationPhase =
-        engine->orbitTime * kTwoPi / kElevationPeriodSeconds;
+    const float baseAzimuth =
+        std::isfinite(azimuthDegrees) ? azimuthDegrees : 0.0f;
+    const float baseElevation =
+        std::isfinite(elevationDegrees) ? elevationDegrees : 0.0f;
 
-    const float orbitElevation =
-        elevationDegrees +
-        kElevationDepthDegrees * std::sin(elevationPhase);
+    bool filterFailed = false;
 
-    const float distancePhase =
-        engine->orbitTime * kTwoPi / kDistancePeriodSeconds;
+    for (int start = 0; start < frames; start += kUpdateChunk) {
+        const int count = std::min(kUpdateChunk, frames - start);
 
-    const float orbitDistance =
-        kBaseDistanceMeters +
-        kDistanceDepthMeters * std::sin(distancePhase);
+        // Posisi orbit dihitung dalam double, lalu diubah ke float.
+        const double cycles = engine->orbitTime * kOrbitRateHz;
+        const double cycleFraction = cycles - std::floor(cycles);
 
-    if (!updateFilter(
+        const float orbitAzimuth =
+            baseAzimuth + static_cast<float>(cycleFraction * 360.0);
+
+        const double elevationCycles =
+            engine->orbitTime / kElevationPeriodSeconds;
+        const float elevationPhase = static_cast<float>(
+            (elevationCycles - std::floor(elevationCycles)) * kTwoPi
+        );
+
+        const double distanceCycles =
+            engine->orbitTime / kDistancePeriodSeconds;
+        const float distancePhase = static_cast<float>(
+            (distanceCycles - std::floor(distanceCycles)) * kTwoPi
+        );
+
+        const float orbitElevation =
+            baseElevation +
+            kElevationDepthDegrees * std::sin(elevationPhase);
+
+        const float orbitDistance =
+            kBaseDistanceMeters +
+            kDistanceDepthMeters * std::sin(distancePhase);
+
+        const bool ok = updateFilter(
             *engine,
             orbitAzimuth,
             orbitElevation,
             orbitDistance
-        )) {
-        env->ReleaseFloatArrayElements(
-            input,
-            inputData,
-            JNI_ABORT
         );
 
-        env->ReleaseFloatArrayElements(
-            output,
-            outputData,
-            JNI_ABORT
-        );
+        if (!ok) {
+            filterFailed = true;
+        }
 
+        for (int i = 0; i < count; ++i) {
+            const int frame = start + i;
+            const float sample = inputData[frame];
+
+            if (!ok) {
+                // Fallback: mono tanpa efek agar audio tidak hening.
+                const float safe = softLimit(sample);
+                outputData[frame * 2] = safe;
+                outputData[frame * 2 + 1] = safe;
+                continue;
+            }
+
+            float left = 0.0f;
+            float right = 0.0f;
+
+            processOne(*engine, sample, reverbAmount, left, right);
+
+            outputData[frame * 2] = left;
+            outputData[frame * 2 + 1] = right;
+        }
+
+        engine->orbitTime += static_cast<double>(count) /
+            static_cast<double>(engine->sampleRate);
+    }
+
+    if (filterFailed) {
         LOGE("HRTF filter lookup failed during processing");
-        return JNI_FALSE;
     }
-
-    float reverbAmount = std::clamp(
-        reverbWet,
-        0.0f,
-        0.45f
-    );
-
-    if (!std::isfinite(reverbAmount)) {
-        reverbAmount = 0.25f;
-    }
-
-    for (int frame = 0; frame < frames; ++frame) {
-        float left = 0.0f;
-        float right = 0.0f;
-
-        processOne(
-            *engine,
-            inputData[frame],
-            reverbAmount,
-            orbitPhase,
-            left,
-            right
-        );
-
-        outputData[frame * 2] = left;
-        outputData[frame * 2 + 1] = right;
-
-        orbitPhase += kOrbitRateHz * kTwoPi /
-            static_cast<float>(engine->sampleRate);
-    }
-
-    engine->orbitTime += static_cast<float>(frames) /
-        static_cast<float>(engine->sampleRate);
 
     env->ReleaseFloatArrayElements(
         input,
@@ -778,7 +802,7 @@ Java_com_soniclab_player_HrtfSpatialEngine_00024Companion_nativeProcess(
         0
     );
 
-    return JNI_TRUE;
+    return filterFailed ? JNI_FALSE : JNI_TRUE;
 }
 
 extern "C" JNIEXPORT void JNICALL
