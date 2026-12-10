@@ -114,7 +114,8 @@ class EqualizerViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun saveCurrentPreset(name: String) {
-        val cleanName = name.trim().replace("|", " ").replace("\n", " ")
+        val cleanName = name.trim().replace("|", " ").replace("
+", " ")
         if (cleanName.isBlank()) return
         val preset = UserPreset(
             id = "user_${System.currentTimeMillis()}",
@@ -165,6 +166,8 @@ class EqualizerViewModel(private val container: AppContainer) : ViewModel() {
         reverbRoom = preset.reverbRoom.coerceIn(0f, 1f)
         AudioReverbBridge.wetMix = reverbWet
         AudioReverbBridge.roomSize = reverbRoom
+        reverbEnabled = reverbWet > 0f
+        if (reverbWet > 0f) lastReverbWet = reverbWet
         AudioHeadroomBridge.headroomDb = preset.headroomDb
         container.playerController.setPitchSemitones(preset.pitchSemitones)
         viewModelScope.launch {
@@ -282,6 +285,12 @@ class EqualizerViewModel(private val container: AppContainer) : ViewModel() {
     var reverbWet by mutableFloatStateOf(AudioReverbBridge.wetMix)
         private set
 
+    var reverbEnabled by mutableStateOf(AudioReverbBridge.wetMix > 0f)
+        private set
+
+    private var lastReverbWet =
+        if (AudioReverbBridge.wetMix > 0f) AudioReverbBridge.wetMix else 0.15f
+
     var reverbRoom by mutableFloatStateOf(AudioReverbBridge.roomSize)
         private set
 
@@ -320,6 +329,22 @@ class EqualizerViewModel(private val container: AppContainer) : ViewModel() {
 
     fun updateReverbWet(value: Float) {
         reverbWet = value.coerceIn(0f, 1f)
+        AudioReverbBridge.wetMix = reverbWet
+        if (reverbWet > 0f) lastReverbWet = reverbWet
+        persistReverb()
+    }
+
+    /** Menyalakan reverb mengembalikan nilai terakhir; mematikan memaksa wetMix = 0. */
+    fun setReverbEnabled(enabled: Boolean) {
+        reverbEnabled = enabled
+
+        if (enabled) {
+            reverbWet = lastReverbWet.coerceIn(0.02f, 0.4f)
+        } else {
+            if (reverbWet > 0f) lastReverbWet = reverbWet
+            reverbWet = 0f
+        }
+
         AudioReverbBridge.wetMix = reverbWet
         persistReverb()
     }
@@ -369,7 +394,7 @@ class EqualizerViewModel(private val container: AppContainer) : ViewModel() {
     /** Atur ulang hanya bagian Tone & Efek (treble, reverb, room, pitch, limiter). */
     fun resetToneSection() {
         updateTreble(0f)
-        updateReverbWet(0f)
+        setReverbEnabled(false)
         updateReverbRoom(0.5f)
         resetPitch()
         // Reset returns to the transparent clean baseline. Enable the limiter
