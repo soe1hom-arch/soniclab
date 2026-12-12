@@ -17,7 +17,7 @@ object AudioHeadroomBridge {
     const val MIN_HEADROOM_DB = -12f
     private const val DEFAULT_HEADROOM_DB = -1.5f
     private const val COMPENSATION_RATIO = 0.5f
-    private const val MAX_COMPENSATION_DB = 3f
+    private const val MAX_COMPENSATION_DB = 1.5f
 
     val processor = GainAudioProcessor().also { it.gainDb = DEFAULT_HEADROOM_DB }
 
