@@ -40,7 +40,13 @@ class EnhanceAudioProcessor : PcmAudioProcessor() {
     private var pendingSize = 0
     private var channelBuf: Array<FloatArray> = emptyArray()
 
-    override fun isEffectActive(): Boolean = enabled && enhancer != null
+    override fun isEffectActive(): Boolean {
+        val active = enabled && enhancer != null
+        // processSamples() is not called while inactive, so stale frames
+        // buffered earlier must be dropped here or they replay on re-enable.
+        if (!active) pendingSize = 0
+        return active
+    }
 
     private fun appendPending(input: FloatArray) {
         val needed = pendingSize + input.size
