@@ -23,6 +23,7 @@ import com.soniclab.player.AudioLimiterBridge
 import com.soniclab.player.AudioReverbBridge
 import com.soniclab.player.AudioSpatialBridge
 import com.soniclab.player.AudioToneBridge
+import com.soniclab.player.EqualizerAudioProcessor
 import com.soniclab.player.SpatialAudioProcessor
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -132,11 +133,13 @@ class EqualizerViewModel(private val container: AppContainer) : ViewModel() {
 
     /** Preamp minimum agar boost EQ/treble/bass tidak melewati 0 dBFS. */
     private fun requiredPreampDb(): Float {
-        val maxBandDb = (container.audioEffects.bandGains.value.maxOrNull() ?: 0)
-            .coerceAtLeast(0) / 100f
+        val gainsDb = FloatArray(EqualizerAudioProcessor.BAND_COUNT) { band ->
+            (container.audioEffects.bandGains.value.getOrNull(band) ?: 0) / 100f
+        }
+        val eqPeakDb = EqualizerAudioProcessor.maxResponseDb(gainsDb).coerceAtLeast(0f)
         val trebleBoost = trebleDb.coerceAtLeast(0f)
         val bassBoost = bassStrength.value.toInt().coerceIn(0, 1000) / 1000f * 3f
-        return -(maxBandDb + trebleBoost * 0.5f + bassBoost)
+        return -(eqPeakDb + trebleBoost * 0.5f + bassBoost)
     }
 
     /** Menghitung headroom efektif dan mengirimkannya ke bridge. */
