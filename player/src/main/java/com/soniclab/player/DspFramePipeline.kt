@@ -58,29 +58,25 @@ class DspFramePipeline(private val processors: List<AudioProcessor>) {
 
     /**
      * Ends the stream: queues end-of-stream on every processor and pumps any
-     * remaining tail (e.g. the enhancer's final partial chunk) through the
-     * rest of the chain. Returns float PCM bytes.
+     * remaining tail (e.g. the enhancer's final partial chunk, the limiter's
+     * lookahead) through the rest of the chain. Returns float PCM bytes.
+     *
+     * Processor output buffers are reused by the processors, so every tail
+     * piece is copied before the next processor runs.
      */
     fun endOfStream(): ByteBuffer {
         var tail = EMPTY
         for (i in processors.indices) {
             processors[i].queueEndOfStream()
-            val out = processors[i].getOutput()
-            if (!out.hasRemaining()) continue
-            var buf = out
+            var buf = processors[i].getOutput()
+            if (!buf.hasRemaining()) continue
             for (j in i + 1 until processors.size) {
                 processors[j].queueInput(buf)
                 buf = processors[j].getOutput()
             }
-            if (tail.hasRemaining()) {
-                val merged = ByteBuffer.allocate(tail.remaining() + buf.remaining()).order(ByteOrder.LITTLE_ENDIAN)
-                merged.put(tail)
-                merged.put(buf)
-                merged.flip()
-                tail = merged
-            } else {
-                tail = buf
-            }
+            if (!buf.hasRemaining()) continue
+            val piece = copyOf(buf)
+            tail = if (tail.hasRemaining()) concat(tail, piece) else piece
         }
         return tail
     }
@@ -103,14 +99,25 @@ class DspFramePipeline(private val processors: List<AudioProcessor>) {
         return buf
     }
 
+    private fun copyOf(src: ByteBuffer): ByteBuffer {
+        val out = ByteBuffer.allocate(src.remaining()).order(ByteOrder.LITTLE_ENDIAN)
+        out.put(src)
+        out.flip()
+        return out
+    }
+
+    private fun concat(a: ByteBuffer, b: ByteBuffer): ByteBuffer {
+        val out = ByteBuffer.allocate(a.remaining() + b.remaining()).order(ByteOrder.LITTLE_ENDIAN)
+        out.put(a)
+        out.put(b)
+        out.flip()
+        return out
+    }
+
     private fun decodeToFloat(input: ByteBuffer, encoding: Int): ByteBuffer {
         input.order(ByteOrder.LITTLE_ENDIAN)
         if (encoding == C.ENCODING_PCM_FLOAT) {
-            // Already float: share the bytes; consumed below via get().
-            val out = ByteBuffer.allocate(input.remaining()).order(ByteOrder.LITTLE_ENDIAN)
-            out.put(input)
-            out.flip()
-            return out
+            return copyOf(input)
         }
         val bytesPerSample = when (encoding) {
             C.ENCODING_PCM_16BIT -> 2
@@ -118,14 +125,14 @@ class DspFramePipeline(private val processors: List<AudioProcessor>) {
             C.ENCODING_PCM_32BIT -> 4
             else -> throw IllegalStateException("Unsupported PCM encoding $encoding")
         }
-        val frames = input.remaining() / bytesPerSample / inputChannels
-        val out = ByteBuffer.allocate(frames * inputChannels * 4).order(ByteOrder.LITTLE_ENDIAN)
+        val samples = input.remaining() / bytesPerSample
+        val out = ByteBuffer.allocate(samples * 4).order(ByteOrder.LITTLE_ENDIAN)
         when (encoding) {
             C.ENCODING_PCM_16BIT -> {
-                while (input.hasRemaining()) out.putFloat(input.short.toFloat() / 32768f)
+                repeat(samples) { out.putFloat(input.short.toFloat() / 32768f) }
             }
             C.ENCODING_PCM_24BIT -> {
-                while (input.hasRemaining()) {
+                repeat(samples) {
                     val b0 = input.get().toInt() and 0xFF
                     val b1 = input.get().toInt() and 0xFF
                     val b2 = input.get().toInt() and 0xFF
@@ -135,7 +142,7 @@ class DspFramePipeline(private val processors: List<AudioProcessor>) {
                 }
             }
             C.ENCODING_PCM_32BIT -> {
-                while (input.hasRemaining()) out.putFloat(input.int / 2147483648f)
+                repeat(samples) { out.putFloat(input.int / 2147483648f) }
             }
         }
         out.flip()
