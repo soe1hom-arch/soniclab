@@ -179,12 +179,27 @@ class AudioProcessorsTest {
 
     @Test
     fun spatial_surround_reservesHeadroomForRoomEcho() {
-        val p = SpatialAudioProcessor()
-        p.mode = SpatialAudioProcessor.MODE_SURROUND
-        p.configure(stereoFloat)
-        p.queueInput(floats(*FloatArray(4096) { if (it % 2 == 0) 0.95f else -0.95f }))
-        val peak = readFloats(p.getOutput()).maxOf { abs(it) }
-        assertTrue("surround must keep echo peaks below full scale", peak <= 1.0f)
+        // Spatial no longer soft-clips; the final limiter owns peak control.
+        // The chain Spatial -> Limiter must keep the surround echo peaks at or
+        // below the limiter ceiling and never reach full scale.
+        val spatial = SpatialAudioProcessor().apply {
+            mode = SpatialAudioProcessor.MODE_SURROUND
+        }
+        val limiter = LimiterAudioProcessor().apply { enabled = true }
+        val pipeline = DspFramePipeline(listOf(spatial, limiter))
+        pipeline.configure(stereoFloat)
+
+        val input = FloatArray(4096) { if (it % 2 == 0) 0.95f else -0.95f }
+        val out = readFloats(pipeline.process(floats(*input), C.ENCODING_PCM_FLOAT)) +
+            readFloats(pipeline.endOfStream())
+        assertTrue("surround chain emits audio", out.isNotEmpty())
+        assertTrue("output must be finite", out.all { it.isFinite() })
+        val peak = out.maxOf { abs(it) }
+        assertTrue(
+            "surround echo peaks must stay at the limiter ceiling (peak=$peak)",
+            peak <= LimiterAudioProcessor.DEFAULT_THRESHOLD + 0.01f
+        )
+        assertTrue("peak must stay below full scale (peak=$peak)", peak < 1.0f)
     }
 
     // --- BalanceAudioProcessor ---
