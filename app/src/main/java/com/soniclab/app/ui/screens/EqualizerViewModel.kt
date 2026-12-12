@@ -25,10 +25,20 @@ import com.soniclab.player.AudioSpatialBridge
 import com.soniclab.player.AudioToneBridge
 import com.soniclab.player.SpatialAudioProcessor
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlin.math.abs
+
+private const val DEFAULT_HEADROOM_DB = -1.5f
+private const val HEADROOM_MIN_DB = -3f
+private const val HEADROOM_MAX_DB = 0f
+private const val REVERB_WET_MAX = 0.4f
+private const val PITCH_MAX_ST = 12f
+private const val PERSIST_DEBOUNCE_MS = 250L
 
 class EqualizerViewModel(private val container: AppContainer) : ViewModel() {
 
@@ -36,10 +46,16 @@ class EqualizerViewModel(private val container: AppContainer) : ViewModel() {
     val activePreset = container.audioEffects.activePreset
     val bassStrength = container.audioEffects.bassStrength
     val presets: List<Preset> = Preset.presets
-    val headroomDb = container.settingsRepository.headroomDb
     val effectsEnabled = container.settingsRepository.effectsEnabled
     val loudnessMatchEnabled = container.settingsRepository.loudnessMatchEnabled
     val userPresets = container.settingsRepository.userPresets
+
+    // Satu sumber kebenaran untuk headroom: UI langsung mengikuti slider,
+    // penyimpanan ke DataStore ditunda (debounce).
+    private val _headroomDb = MutableStateFlow(
+        AudioHeadroomBridge.headroomDb.coerceIn(HEADROOM_MIN_DB, HEADROOM_MAX_DB)
+    )
+    val headroomDb: StateFlow<Float> = _headroomDb.asStateFlow()
 
     var effectsBypassActive by mutableStateOf(AudioBypassBridge.abBypass)
         private set
@@ -58,26 +74,52 @@ class EqualizerViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
+    // ---- Penyimpanan bertahap (menjamin nilai terakhir yang tersimpan) ----
+
+    private val persistJobs = HashMap<String, Job>()
+
+    private fun persistDebounced(key: String, block: suspend () -> Unit) {
+        persistJobs[key]?.cancel()
+        persistJobs[key] = container.appScope.launch {
+            delay(PERSIST_DEBOUNCE_MS)
+            block()
+        }
+    }
+
+    private fun cancelPendingPersists() {
+        persistJobs.values.forEach { it.cancel() }
+        persistJobs.clear()
+    }
+
     fun setEffectsBypassed(enabled: Boolean) {
         effectsBypassActive = enabled
         AudioBypassBridge.abBypass = enabled
     }
 
     fun setEffectsEnabled(enabled: Boolean) {
+        if (!enabled) setEffectsBypassed(false)
         AudioBypassBridge.masterEffectsEnabled = enabled
         container.appScope.launch { container.settingsRepository.setEffectsEnabled(enabled) }
     }
 
     fun setLoudnessMatchEnabled(enabled: Boolean) {
         AudioGainBridge.loudnessMatchEnabled = enabled
-        AudioHeadroomBridge.headroomDb = AudioHeadroomBridge.headroomDb
+        reapplyHeadroom()
         container.appScope.launch { container.settingsRepository.setLoudnessMatchEnabled(enabled) }
     }
 
+    /** Memaksa bridge menghitung ulang gain dengan nilai headroom saat ini. */
+    private fun reapplyHeadroom() {
+        AudioHeadroomBridge.headroomDb = _headroomDb.value
+    }
+
     fun setHeadroom(value: Float) {
-        val db = value.coerceIn(-3f, 0f)
+        val db = value.coerceIn(HEADROOM_MIN_DB, HEADROOM_MAX_DB)
+        _headroomDb.value = db
         AudioHeadroomBridge.headroomDb = db
-        container.appScope.launch { container.settingsRepository.setHeadroomDb(db) }
+        persistDebounced("headroom") {
+            container.settingsRepository.setHeadroomDb(_headroomDb.value)
+        }
     }
 
     var balance by mutableFloatStateOf(AudioBalanceBridge.balance)
@@ -118,7 +160,7 @@ class EqualizerViewModel(private val container: AppContainer) : ViewModel() {
     private fun persistCustomEqDebounced() {
         eqPersistJob?.cancel()
         eqPersistJob = container.appScope.launch {
-            delay(250)
+            delay(PERSIST_DEBOUNCE_MS)
             val gains = container.audioEffects.bandGains.value
                 .mapIndexed { index, gain -> index to gain }
                 .toMap()
@@ -160,13 +202,14 @@ class EqualizerViewModel(private val container: AppContainer) : ViewModel() {
             reverbWet = reverbWet,
             reverbRoom = reverbRoom,
             pitchSemitones = playbackPitch,
-            headroomDb = AudioHeadroomBridge.headroomDb
+            headroomDb = _headroomDb.value
         )
         container.appScope.launch { container.settingsRepository.saveUserPreset(preset) }
     }
 
     fun applyUserPreset(preset: UserPreset) {
         eqPersistJob?.cancel()
+        cancelPendingPersists()
         container.audioEffects.restoreCustom(preset.bandGainsMb, preset.bassStrength.toShort(), 0)
         AudioGainBridge.baseGainDb = 0f
         balance = preset.balance.coerceIn(-1f, 1f)
@@ -179,24 +222,26 @@ class EqualizerViewModel(private val container: AppContainer) : ViewModel() {
             AudioSpatialBridge.spatial8d = preset.spatial8d
             AudioSpatialBridge.surround = preset.surround
         }
-        spatialMode = AudioSpatialBridge.mode
-        spatial3d = AudioSpatialBridge.spatial3d
-        spatial8d = AudioSpatialBridge.spatial8d
-        surround = AudioSpatialBridge.surround
+        syncSpatialState()
         spatialWidth = preset.spatialWidth.coerceIn(0f, 1f)
         rotationSeconds = preset.rotationSeconds.coerceIn(4f, 60f)
         panDepth = preset.panDepth.coerceIn(0f, 1f)
         AudioSpatialBridge.widthStrength = spatialWidth
         AudioSpatialBridge.rotationSeconds = rotationSeconds
         AudioSpatialBridge.panDepth = panDepth
-        reverbWet = preset.reverbWet.coerceIn(0f, 1f)
+        reverbWet = preset.reverbWet.coerceIn(0f, REVERB_WET_MAX)
         reverbRoom = preset.reverbRoom.coerceIn(0f, 1f)
         AudioReverbBridge.wetMix = reverbWet
         AudioReverbBridge.roomSize = reverbRoom
         reverbEnabled = reverbWet > 0f
         if (reverbWet > 0f) lastReverbWet = reverbWet
-        AudioHeadroomBridge.headroomDb = preset.headroomDb
-        container.playerController.setPitchSemitones(preset.pitchSemitones)
+
+        val headroom = preset.headroomDb.coerceIn(HEADROOM_MIN_DB, HEADROOM_MAX_DB)
+        _headroomDb.value = headroom
+        AudioHeadroomBridge.headroomDb = headroom
+
+        val pitch = preset.pitchSemitones.coerceIn(-PITCH_MAX_ST, PITCH_MAX_ST)
+        container.playerController.setPitchSemitones(pitch)
         container.appScope.launch {
             container.settingsRepository.setEqState("none", preset.bandGainsMb, preset.bassStrength)
             container.settingsRepository.setBalance(balance)
@@ -208,8 +253,8 @@ class EqualizerViewModel(private val container: AppContainer) : ViewModel() {
             container.settingsRepository.setRotationSeconds(rotationSeconds)
             container.settingsRepository.setPanDepth(panDepth)
             container.settingsRepository.setReverb(reverbWet, reverbRoom)
-            container.settingsRepository.setPitchSemitones(preset.pitchSemitones)
-            container.settingsRepository.setHeadroomDb(preset.headroomDb)
+            container.settingsRepository.setPitchSemitones(pitch)
+            container.settingsRepository.setHeadroomDb(headroom)
         }
     }
 
@@ -232,15 +277,13 @@ class EqualizerViewModel(private val container: AppContainer) : ViewModel() {
     fun updateBalance(value: Float) {
         balance = value.coerceIn(-1f, 1f)
         AudioBalanceBridge.balance = balance
-        container.appScope.launch { container.settingsRepository.setBalance(balance) }
+        persistDebounced("balance") { container.settingsRepository.setBalance(balance) }
     }
 
     fun selectSpatialMode(mode: Int) {
         spatialMode = mode
         AudioSpatialBridge.mode = mode
-        spatial3d = AudioSpatialBridge.spatial3d
-        spatial8d = AudioSpatialBridge.spatial8d
-        surround = AudioSpatialBridge.surround
+        syncSpatialState()
         persistSpatial()
     }
 
@@ -265,19 +308,19 @@ class EqualizerViewModel(private val container: AppContainer) : ViewModel() {
     fun updateSpatialWidth(value: Float) {
         spatialWidth = value.coerceIn(0f, 1f)
         AudioSpatialBridge.widthStrength = spatialWidth
-        container.appScope.launch { container.settingsRepository.setSpatialWidth(spatialWidth) }
+        persistDebounced("spatialWidth") { container.settingsRepository.setSpatialWidth(spatialWidth) }
     }
 
     fun updateRotationSeconds(value: Float) {
         rotationSeconds = value.coerceIn(4f, 60f)
         AudioSpatialBridge.rotationSeconds = rotationSeconds
-        container.appScope.launch { container.settingsRepository.setRotationSeconds(rotationSeconds) }
+        persistDebounced("rotation") { container.settingsRepository.setRotationSeconds(rotationSeconds) }
     }
 
     fun updatePanDepth(value: Float) {
         panDepth = value.coerceIn(0f, 1f)
         AudioSpatialBridge.panDepth = panDepth
-        container.appScope.launch { container.settingsRepository.setPanDepth(panDepth) }
+        persistDebounced("panDepth") { container.settingsRepository.setPanDepth(panDepth) }
     }
 
     private fun syncSpatialState() {
@@ -292,7 +335,7 @@ class EqualizerViewModel(private val container: AppContainer) : ViewModel() {
         val s3d = AudioSpatialBridge.spatial3d
         val s8d = AudioSpatialBridge.spatial8d
         val sur = AudioSpatialBridge.surround
-        container.appScope.launch {
+        persistDebounced("spatial") {
             container.settingsRepository.setSpatial(mode, s3d, s8d, sur)
         }
     }
@@ -326,15 +369,14 @@ class EqualizerViewModel(private val container: AppContainer) : ViewModel() {
             close(spatialWidth, preset.spatialWidth.coerceIn(0f, 1f)) &&
             close(rotationSeconds, preset.rotationSeconds.coerceIn(4f, 60f)) &&
             close(panDepth, preset.panDepth.coerceIn(0f, 1f)) &&
-            close(reverbWet, preset.reverbWet.coerceIn(0f, 1f)) &&
+            close(reverbWet, preset.reverbWet.coerceIn(0f, REVERB_WET_MAX)) &&
             close(reverbRoom, preset.reverbRoom.coerceIn(0f, 1f)) &&
-            close(pitch, preset.pitchSemitones.coerceIn(-12f, 12f)) &&
-            close(headroom, preset.headroomDb)
+            close(pitch, preset.pitchSemitones.coerceIn(-PITCH_MAX_ST, PITCH_MAX_ST)) &&
+            close(headroom, preset.headroomDb.coerceIn(HEADROOM_MIN_DB, HEADROOM_MAX_DB))
     }
 
-    fun setLimiter(enabled: Boolean) {
-        // Kept for callers from older UI versions; the final safety stage is
-        // intentionally always active.
+    @Deprecated("Limiter akhir selalu aktif; fungsi ini hanya untuk pemanggil lama.")
+    fun setLimiter(@Suppress("UNUSED_PARAMETER") enabled: Boolean) {
         AudioLimiterBridge.enabled = true
         container.appScope.launch { container.settingsRepository.setLimiterEnabled(true) }
     }
@@ -342,23 +384,22 @@ class EqualizerViewModel(private val container: AppContainer) : ViewModel() {
     fun updateTreble(value: Float) {
         trebleDb = value.coerceIn(-6f, 6f)
         AudioToneBridge.trebleDb = trebleDb
-        container.appScope.launch { container.settingsRepository.setTrebleDb(trebleDb) }
+        persistDebounced("treble") { container.settingsRepository.setTrebleDb(trebleDb) }
     }
 
     fun updateReverbWet(value: Float) {
-        reverbWet = value.coerceIn(0f, 1f)
+        reverbWet = value.coerceIn(0f, REVERB_WET_MAX)
         AudioReverbBridge.wetMix = reverbWet
         if (reverbWet > 0f) lastReverbWet = reverbWet
         persistReverb()
     }
 
     /** Menyalakan reverb mengembalikan nilai terakhir; mematikan memaksa wetMix = 0. */
-    @JvmName("changeReverbEnabled")
     fun setReverbEnabled(enabled: Boolean) {
         reverbEnabled = enabled
 
         if (enabled) {
-            reverbWet = lastReverbWet.coerceIn(0.02f, 0.4f)
+            reverbWet = lastReverbWet.coerceIn(0.02f, REVERB_WET_MAX)
         } else {
             if (reverbWet > 0f) lastReverbWet = reverbWet
             reverbWet = 0f
@@ -375,28 +416,32 @@ class EqualizerViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     private fun persistReverb() {
-        val wet = reverbWet
-        val room = reverbRoom
-        container.appScope.launch { container.settingsRepository.setReverb(wet, room) }
+        persistDebounced("reverb") {
+            container.settingsRepository.setReverb(reverbWet, reverbRoom)
+        }
     }
 
     fun updatePitch(value: Float) {
-        container.playerController.setPitchSemitones(value)
-        container.appScope.launch { container.settingsRepository.setPitchSemitones(value.coerceIn(-12f, 12f)) }
+        val pitch = value.coerceIn(-PITCH_MAX_ST, PITCH_MAX_ST)
+        container.playerController.setPitchSemitones(pitch)
+        persistDebounced("pitch") { container.settingsRepository.setPitchSemitones(pitch) }
     }
 
     fun resetPitch() {
+        persistJobs["pitch"]?.cancel()
         container.playerController.resetPitch()
         container.appScope.launch { container.settingsRepository.setPitchSemitones(0f) }
     }
 
-    /** Atur ulang hanya bagian Prasetel Equalizer (band EQ, bass, virtualizer, balance). */
+    /** Atur ulang bagian Prasetel Equalizer (band EQ, bass, virtualizer, balance, headroom). */
     fun resetPresetSection() {
         eqPersistJob?.cancel()
+        persistJobs["balance"]?.cancel()
         pendingBass = null
         container.audioEffects.reset()
         balance = 0f
         AudioBalanceBridge.balance = 0f
+        setHeadroom(DEFAULT_HEADROOM_DB)
         container.appScope.launch {
             container.settingsRepository.setEqState("none", emptyMap(), 0)
             container.settingsRepository.setVirtualizerStrength(0)
@@ -412,15 +457,12 @@ class EqualizerViewModel(private val container: AppContainer) : ViewModel() {
         updatePanDepth(SpatialAudioProcessor.DEFAULT_PAN_DEPTH)
     }
 
-    /** Atur ulang hanya bagian Tone & Efek (treble, reverb, room, pitch, limiter). */
+    /** Atur ulang bagian Tone & Efek (treble, reverb, room, pitch). Limiter selalu aktif. */
     fun resetToneSection() {
         updateTreble(0f)
         setReverbEnabled(false)
         updateReverbRoom(0.5f)
         resetPitch()
-        // Reset returns to the transparent clean baseline. Enable the limiter
-        // manually when using aggressive EQ/preset boosts.
-        setLimiter(true)
     }
 
     fun reset() {
