@@ -18,8 +18,12 @@ import kotlin.math.sqrt
  * biquads, transposed direct form II in double precision). Fixed ISO-ish
  * center frequencies make the EQ behave identically on every device.
  * At all-zero gains the filters are bypassed, so there is no coloration
- * unless the user changes something. Coefficient changes are ramped across
- * each buffer to avoid zipper noise.
+ * unless the user changes something.
+ *
+ * The first buffer after a format change or flush uses the target gains
+ * directly. Later gain changes are ramped over a fixed ~10 ms to avoid
+ * zipper noise; the ramp carries across buffers if needed and the
+ * processor stays active until it has finished.
  *
  * State per channel: 10 bands x (z1, z2). Runs on the audio thread.
  */
@@ -28,17 +32,23 @@ class EqualizerAudioProcessor : PcmAudioProcessor() {
     @Volatile
     var bandGainsDb: FloatArray = FloatArray(BAND_COUNT)
 
-    /** Gains that [current] coefficients were computed from. */
+    /** Gains that [target] coefficients were computed from. */
     private val appliedGains = FloatArray(BAND_COUNT)
     private val current = identityCoeffs()
+    private val start = identityCoeffs()
     private val target = identityCoeffs()
     private val work = DoubleArray(BAND_COUNT * COEFF_COUNT)
     private var state = DoubleArray(0)
     private var stateChannels = 0
 
+    private var fresh = true
+    private var rampActive = false
+    private var rampPos = 0
+
     override fun isEffectActive(): Boolean {
+        if (rampActive) return true
         for (g in bandGainsDb) if (g != 0f) return true
-        // Stay active until the filters have ramped back to identity.
+        // Stay active until the filters have returned to identity.
         for (g in appliedGains) if (g != 0f) return true
         return false
     }
@@ -56,7 +66,11 @@ class EqualizerAudioProcessor : PcmAudioProcessor() {
         stateChannels = 0
         appliedGains.fill(0f)
         identityInto(current)
+        identityInto(start)
         identityInto(target)
+        fresh = true
+        rampActive = false
+        rampPos = 0
     }
 
     private fun ensureState(channels: Int) {
@@ -69,7 +83,7 @@ class EqualizerAudioProcessor : PcmAudioProcessor() {
     private fun computeTarget(gains: FloatArray) {
         val fs = sampleRateHz.toDouble()
         for (b in 0 until BAND_COUNT) {
-            val g = gains[b].coerceIn(-MAX_GAIN_DB, MAX_GAIN_DB).toDouble()
+            val g = gains.getOrElse(b) { 0f }.coerceIn(-MAX_GAIN_DB, MAX_GAIN_DB).toDouble()
             val fc = CENTER_FREQS[b].toDouble()
             if (g == 0.0 || fc >= fs * 0.45) {
                 setIdentity(target, b * COEFF_COUNT)
@@ -84,24 +98,44 @@ class EqualizerAudioProcessor : PcmAudioProcessor() {
         ensureState(ch)
 
         val gains = bandGainsDb
-        var ramping = false
+        var changed = false
         for (b in 0 until BAND_COUNT) {
-            if (gains[b] != appliedGains[b]) {
-                ramping = true
+            if (gains.getOrElse(b) { 0f } != appliedGains[b]) {
+                changed = true
                 break
             }
         }
-        if (ramping) computeTarget(gains)
+        if (changed) {
+            computeTarget(gains)
+            for (b in 0 until BAND_COUNT) appliedGains[b] = gains.getOrElse(b) { 0f }
+            if (fresh) {
+                // First buffer after configure/flush: apply the target at once.
+                System.arraycopy(target, 0, current, 0, current.size)
+                rampActive = false
+            } else {
+                System.arraycopy(current, 0, start, 0, start.size)
+                rampPos = 0
+                rampActive = true
+            }
+        }
+        fresh = false
 
         val totalFrames = input.size / ch
         if (totalFrames <= 0) return input
 
+        val rampFrames = (sampleRateHz * RAMP_SECONDS).toInt().coerceAtLeast(1)
+
         for (f in 0 until totalFrames) {
             val coef: DoubleArray
-            if (ramping) {
-                val t = (f + 1).toDouble() / totalFrames
-                for (k in work.indices) work[k] = current[k] + (target[k] - current[k]) * t
+            if (rampActive) {
+                rampPos++
+                val t = if (rampPos >= rampFrames) 1.0 else rampPos.toDouble() / rampFrames
+                for (k in work.indices) work[k] = start[k] + (target[k] - start[k]) * t
                 coef = work
+                if (t >= 1.0) {
+                    rampActive = false
+                    System.arraycopy(target, 0, current, 0, current.size)
+                }
             } else {
                 coef = current
             }
@@ -122,10 +156,9 @@ class EqualizerAudioProcessor : PcmAudioProcessor() {
             }
         }
 
-        if (ramping) {
-            System.arraycopy(target, 0, current, 0, current.size)
-            for (b in 0 until BAND_COUNT) appliedGains[b] = gains[b]
-        }
+        // Buffer ended in the middle of a ramp: remember where we are so a
+        // new gain change starts from the current coefficients.
+        if (rampActive) System.arraycopy(work, 0, current, 0, current.size)
         return input
     }
 
@@ -136,6 +169,7 @@ class EqualizerAudioProcessor : PcmAudioProcessor() {
         private const val MAX_GAIN_DB = 15f
         private const val COEFF_COUNT = 5
         private const val BAND_Q = 0.71
+        private const val RAMP_SECONDS = 0.01
 
         val CENTER_FREQS = floatArrayOf(
             31.25f, 62.5f, 125f, 250f, 500f, 1000f, 2000f, 4000f, 8000f, 16000f
