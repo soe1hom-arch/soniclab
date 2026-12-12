@@ -5,6 +5,7 @@
 
 package com.soniclab.player
 
+import kotlin.math.abs
 import kotlin.math.pow
 
 /**
@@ -17,7 +18,9 @@ import kotlin.math.pow
  * - [effectCompensationDb]: conservative makeup gain for loudness matching.
  *
  * 0 dB total = passthrough. Runs on the audio thread. Gain changes are
- * ramped linearly across each buffer to avoid clicks.
+ * ramped linearly across each buffer to avoid clicks, and the processor
+ * stays active until the ramp has returned to unity. After a flush or format
+ * change the gain snaps to its target instead of ramping from 0 dB.
  */
 class GainAudioProcessor : PcmAudioProcessor() {
 
@@ -36,33 +39,67 @@ class GainAudioProcessor : PcmAudioProcessor() {
     @Volatile
     var effectCompensationDb: Float = 0f
 
-    private var appliedGain: Float = 1f
+    // NaN = no gain applied yet; the next buffer snaps to its target.
+    private var appliedGain: Float = Float.NaN
 
-    private fun totalDb(): Float = gainDb + baseGainDb + autoGainDb + effectCompensationDb
+    private fun totalDb(): Float =
+        (gainDb + baseGainDb + autoGainDb + effectCompensationDb).coerceIn(MIN_DB, MAX_DB)
+
+    private fun targetLinear(): Float {
+        val target = 10f.pow(totalDb() / 20f)
+        return if (abs(target - 1f) < 1e-6f) 1f else target
+    }
 
     override fun isEffectActive(): Boolean {
-        val active = gainDb != 0f || baseGainDb != 0f || autoGainDb != 0f || effectCompensationDb != 0f
-        if (!active) appliedGain = 1f
-        return active
+        if (targetLinear() != 1f) return true
+        val applied = appliedGain
+        return !applied.isNaN() && applied != 1f
+    }
+
+    override fun onFormatChanged() {
+        appliedGain = Float.NaN
+    }
+
+    override fun onFlush() {
+        appliedGain = Float.NaN
     }
 
     override fun processSamples(input: FloatArray, frames: Int): FloatArray {
-        val target = 10f.pow(totalDb() / 20f)
-        val start = appliedGain
+        val target = targetLinear()
+        val start = if (appliedGain.isNaN()) target else appliedGain
         appliedGain = target
 
-        if (start == target || frames <= 0) {
+        if (frames <= 0 || input.isEmpty()) return input
+
+        if (start == target) {
+            if (target == 1f) return input
             for (i in input.indices) input[i] *= target
             return input
         }
 
         val channels = (input.size / frames).coerceAtLeast(1)
         val step = (target - start) / frames
-        for (i in input.indices) {
-            val frame = i / channels
-            val g = if (frame < frames) start + step * (frame + 1) else target
-            input[i] *= g
+        val rampEnd = minOf(input.size, frames * channels)
+        var idx = 0
+        var frame = 0
+        while (idx < rampEnd) {
+            val g = start + step * (frame + 1)
+            val frameEnd = idx + channels
+            while (idx < frameEnd && idx < rampEnd) {
+                input[idx] *= g
+                idx++
+            }
+            frame++
+        }
+        while (idx < input.size) {
+            input[idx] *= target
+            idx++
         }
         return input
+    }
+
+    private companion object {
+        const val MIN_DB = -80f
+        const val MAX_DB = 24f
     }
 }
