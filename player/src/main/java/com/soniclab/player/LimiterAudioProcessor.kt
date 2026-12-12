@@ -18,6 +18,8 @@ import kotlin.math.max
  *
  * Earlier chain stages no longer clip at 0 dBFS, so this limiter receives the
  * real overs (up to about +24 dB) and is the only stage that reduces them.
+ * The output length always equals the input length (the lookahead delay is
+ * not flushed at end of stream).
  *
  * Attack is fast but smoothed (no clicks); release is slow to avoid pumping.
  */
@@ -148,18 +150,11 @@ class LimiterAudioProcessor : PcmAudioProcessor() {
         resetState()
     }
 
-    /** Pushes silence through so the audio still held in the delay line is emitted. */
-    override fun onEndOfStream() {
-        if (delayFrames <= 0 || delayChannels <= 0) return
-        val tail = FloatArray(delayFrames * delayChannels)
-        appendOutput(processSamples(tail, delayFrames))
-    }
-
     companion object {
         // -0.18 dB ceiling protects against overs.
         const val DEFAULT_THRESHOLD = 0.98f
-        private const val ATTACK_MS = 1.0f
+        private const val ATTACK_MS = 0.4f
         private const val RELEASE_MS = 150f
-        private const val LOOKAHEAD_MS = 5f
+        private const val LOOKAHEAD_MS = 2f
     }
 }
