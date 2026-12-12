@@ -39,5 +39,6 @@ object AudioGainBridge {
     @Volatile
     var loudnessMatchEnabled: Boolean = true
 
-    private const val DEFAULT_BASE_GAIN_DB = 3f
+    // Flat by default: no hidden boost before the effect chain.
+    private const val DEFAULT_BASE_GAIN_DB = 0f
 }
