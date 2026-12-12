@@ -5,14 +5,20 @@
 
 package com.soniclab.player
 
+import kotlin.math.abs
+import kotlin.math.exp
+
 /**
  * Real-time "Room" reverb using a freeverb-style Schroeder network
  * (4 comb filters feeding 2 all-pass filters per channel). The right channel
  * gets slightly longer delays for a wider stereo image.
  *
  * [wetMix] 0..1 blends dry/reverb, [roomSize] 0..1 scales the comb feedback.
- * Applies immediately to the currently playing track; wetMix=0 is passthrough.
- * Runs on the audio thread; all state lives here.
+ * Applies immediately to the currently playing track; wetMix=0 is passthrough
+ * once the tail has faded out. Mix and feedback changes are smoothed per
+ * sample to avoid clicks, and the buffers are cleared when the effect turns
+ * off so an old tail never replays. Runs on the audio thread; all state
+ * lives here.
  */
 class ReverbAudioProcessor : PcmAudioProcessor() {
 
@@ -23,15 +29,24 @@ class ReverbAudioProcessor : PcmAudioProcessor() {
     var roomSize: Float = 0.5f
 
     private var chains = emptyArray<Chain>()
+    private var mixSmooth = 0f
+    private var feedbackSmooth = feedbackFor(0.5f)
 
-    override fun isEffectActive(): Boolean = wetMix > 0f
+    override fun isEffectActive(): Boolean = wetMix > 0f || mixSmooth > MIN_MIX
 
     override fun onFormatChanged() {
         buildChains()
+        snapParameters()
     }
 
     override fun onFlush() {
         buildChains()
+        snapParameters()
+    }
+
+    private fun snapParameters() {
+        mixSmooth = wetMix.coerceIn(0f, 1f)
+        feedbackSmooth = feedbackFor(roomSize)
     }
 
     private fun buildChains() {
@@ -54,6 +69,20 @@ class ReverbAudioProcessor : PcmAudioProcessor() {
         }
     }
 
+    private fun clearBuffers() {
+        for (chain in chains) {
+            for (comb in chain.combs) {
+                comb.buffer.fill(0f)
+                comb.damped = 0f
+                comb.position = 0
+            }
+            for (ap in chain.allpasses) {
+                ap.buffer.fill(0f)
+                ap.position = 0
+            }
+        }
+    }
+
     override fun processSamples(input: FloatArray, frames: Int): FloatArray {
         val channels = inputChannels.coerceAtLeast(1)
 
@@ -61,47 +90,59 @@ class ReverbAudioProcessor : PcmAudioProcessor() {
             buildChains()
         }
 
-        val mix = wetMix.coerceIn(0f, 1f)
-        val dry = 1f - mix
-        val feedback = FEEDBACK_MIN + roomSize.coerceIn(0f, 1f) * (FEEDBACK_MAX - FEEDBACK_MIN)
-        val count = minOf(input.size, frames * channels)
+        val rate = sampleRateHz.coerceAtLeast(1)
+        val smooth = 1f - exp(-1f / (SMOOTH_SECONDS * rate))
+        val mixTarget = wetMix.coerceIn(0f, 1f)
+        val feedbackTarget = feedbackFor(roomSize)
+        val frameCount = minOf(frames, input.size / channels)
 
-        var channel = 0
+        var index = 0
+        for (f in 0 until frameCount) {
+            mixSmooth += (mixTarget - mixSmooth) * smooth
+            feedbackSmooth += (feedbackTarget - feedbackSmooth) * smooth
+            val dry = 1f - mixSmooth
+            val wetGain = mixSmooth * REVERB_GAIN
+            val feedback = feedbackSmooth
 
-        for (i in 0 until count) {
-            val chain = chains[channel]
+            for (channel in 0 until channels) {
+                val chain = chains[channel]
+                var sample = input[index]
 
-            if (++channel >= channels) {
-                channel = 0
+                if (!sample.isFinite()) {
+                    sample = 0f
+                }
+
+                var wet = 0f
+
+                for (comb in chain.combs) {
+                    val delayed = comb.buffer[comb.position]
+                    var damped = comb.damped + (delayed - comb.damped) * DAMPING
+                    if (abs(damped) < DENORMAL_GUARD) damped = 0f
+                    comb.damped = damped
+                    comb.buffer[comb.position] = sample + damped * feedback
+                    comb.position++
+                    if (comb.position >= comb.buffer.size) comb.position = 0
+                    wet += delayed
+                }
+
+                for (ap in chain.allpasses) {
+                    val buffered = ap.buffer[ap.position]
+                    val out = -wet + buffered
+                    ap.buffer[ap.position] = wet + buffered * ALLPASS_FEEDBACK
+                    ap.position++
+                    if (ap.position >= ap.buffer.size) ap.position = 0
+                    wet = out
+                }
+
+                input[index] = sample * dry + wet * wetGain
+                index++
             }
+        }
 
-            var sample = input[i]
-
-            if (!sample.isFinite()) {
-                sample = 0f
-            }
-
-            var wet = 0f
-
-            for (comb in chain.combs) {
-                val delayed = comb.buffer[comb.position]
-                comb.damped += (delayed - comb.damped) * DAMPING
-                comb.buffer[comb.position] = sample + comb.damped * feedback
-                comb.position++
-                if (comb.position >= comb.buffer.size) comb.position = 0
-                wet += delayed
-            }
-
-            for (ap in chain.allpasses) {
-                val buffered = ap.buffer[ap.position]
-                val out = -wet + buffered
-                ap.buffer[ap.position] = wet + buffered * ALLPASS_FEEDBACK
-                ap.position++
-                if (ap.position >= ap.buffer.size) ap.position = 0
-                wet = out
-            }
-
-            input[i] = sample * dry + wet * mix * REVERB_GAIN
+        // Tail has faded out after the effect was switched off: clear it.
+        if (mixTarget == 0f && mixSmooth <= MIN_MIX) {
+            mixSmooth = 0f
+            clearBuffers()
         }
 
         return input
@@ -131,7 +172,15 @@ class ReverbAudioProcessor : PcmAudioProcessor() {
         private const val FEEDBACK_MIN = 0.6f
         private const val FEEDBACK_MAX = 0.82f
 
-        // Wet tail gain: ~0.3 menjaga kesan ruangan wajar.
-        private const val REVERB_GAIN = 0.3f
+        // Wet tail gain. Nada bass yang bertahan dikuatkan sampai ~5x oleh
+        // comb, jadi 0.2 memberi margin agar puncak tidak melonjak.
+        private const val REVERB_GAIN = 0.2f
+
+        private const val SMOOTH_SECONDS = 0.03f
+        private const val MIN_MIX = 0.0005f
+        private const val DENORMAL_GUARD = 1e-15f
+
+        private fun feedbackFor(room: Float): Float =
+            FEEDBACK_MIN + room.coerceIn(0f, 1f) * (FEEDBACK_MAX - FEEDBACK_MIN)
     }
 }
