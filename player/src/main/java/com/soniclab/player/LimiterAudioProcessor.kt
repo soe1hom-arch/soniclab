@@ -16,6 +16,9 @@ import kotlin.math.max
  * gain envelope pulls the level down before the peak arrives, so there is no
  * hard clipping and no block-wise gain steps.
  *
+ * Earlier chain stages no longer clip at 0 dBFS, so this limiter receives the
+ * real overs (up to about +24 dB) and is the only stage that reduces them.
+ *
  * Attack is fast but smoothed (no clicks); release is slow to avoid pumping.
  */
 class LimiterAudioProcessor : PcmAudioProcessor() {
@@ -145,11 +148,18 @@ class LimiterAudioProcessor : PcmAudioProcessor() {
         resetState()
     }
 
+    /** Pushes silence through so the audio still held in the delay line is emitted. */
+    override fun onEndOfStream() {
+        if (delayFrames <= 0 || delayChannels <= 0) return
+        val tail = FloatArray(delayFrames * delayChannels)
+        appendOutput(processSamples(tail, delayFrames))
+    }
+
     companion object {
         // -0.18 dB ceiling protects against overs.
         const val DEFAULT_THRESHOLD = 0.98f
-        private const val ATTACK_MS = 0.5f
+        private const val ATTACK_MS = 1.0f
         private const val RELEASE_MS = 150f
-        private const val LOOKAHEAD_MS = 2f
+        private const val LOOKAHEAD_MS = 5f
     }
 }
