@@ -97,9 +97,15 @@ private data class ResetConfirm(val title: String, val body: String, val action:
 private val VioletAccent = Color(0xFF8E7CFF)
 private const val EQ_MAX_MB = 1500f
 private const val EQ_STEP_MB = 50
+private const val HEADROOM_MIN_DB = -12f
 
 private fun formatBandDb(gainMb: Int): String =
     if (gainMb == 0) "0" else String.format(Locale.US, "%+.1f", gainMb / 100f)
+
+private fun formatDb(value: Float): String {
+    val rounded = (value * 10f).roundToInt() / 10f
+    return if (rounded == 0f) "0.0 dB" else String.format(Locale.US, "%.1f dB", rounded)
+}
 
 private fun yToGainMb(y: Float, heightPx: Float, padPx: Float): Int {
     val usable = (heightPx - 2f * padPx).coerceAtLeast(1f)
@@ -118,7 +124,8 @@ fun EqualizerScreen(container: AppContainer) {
     val preset by vm.activePreset.collectAsStateWithLifecycle()
     val bass by vm.bassStrength.collectAsStateWithLifecycle()
     val playerState by container.playerController.uiState.collectAsStateWithLifecycle()
-    val headroom by vm.headroomDb.collectAsStateWithLifecycle(initialValue = -1.5f)
+    val headroom by vm.headroomDb.collectAsStateWithLifecycle()
+    val effectiveHeadroom by vm.effectiveHeadroomDb.collectAsStateWithLifecycle()
     val effectsEnabled by vm.effectsEnabled.collectAsStateWithLifecycle(initialValue = true)
     val loudnessMatchEnabled by vm.loudnessMatchEnabled.collectAsStateWithLifecycle(initialValue = true)
     val userPresets by vm.userPresets.collectAsStateWithLifecycle(initialValue = emptyList())
@@ -249,13 +256,13 @@ fun EqualizerScreen(container: AppContainer) {
             title = "Prasetel Equalizer",
             subtitle = "Prasetel suara, band EQ, bass & balance",
             icon = Icons.Rounded.Tune,
-            help = "Preset mengubah karakter suara secara menyeluruh. Band EQ mengatur frekuensi tertentu, Bass menambah energi rendah, Balance mengatur distribusi kiri-kanan, dan Headroom memberi ruang aman sebelum efek diproses.",
+            help = "Preset mengubah karakter suara secara menyeluruh. Band EQ mengatur frekuensi tertentu, Bass menambah energi rendah, Balance mengatur distribusi kiri-kanan, dan Headroom/Preamp menurunkan level sebelum efek diproses agar tidak pecah. Preamp Otomatis menambah penurunan itu sesuai besar boost EQ, bass, dan treble.",
             initiallyExpanded = true,
             onReset = {
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 resetConfirm = ResetConfirm(
                     "Atur Ulang Prasetel & EQ",
-                    "Prasetel, band EQ, bass, dan balance akan kembali ke nilai bawaan.",
+                    "Prasetel, band EQ, bass, balance, dan headroom akan kembali ke nilai bawaan.",
                     vm::resetPresetSection
                 )
             }
@@ -272,7 +279,7 @@ fun EqualizerScreen(container: AppContainer) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.padding(vertical = 8.dp)
             ) {
-                items(vm.presets) { p ->
+                items(vm.presets, key = { it.id }) { p ->
                     PresetCard(
                         name = p.name,
                         selected = preset?.id == p.id,
@@ -351,8 +358,8 @@ fun EqualizerScreen(container: AppContainer) {
             ToneSlider(
                 label = "Headroom / Preamp",
                 value = headroom,
-                valueRange = -3f..0f,
-                valueText = String.format(Locale.US, "%.1f dB", headroom),
+                valueRange = HEADROOM_MIN_DB..0f,
+                valueText = formatDb(headroom),
                 onValueChange = vm::setHeadroom
             )
             Row(
@@ -360,9 +367,30 @@ fun EqualizerScreen(container: AppContainer) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(Modifier.weight(1f)) {
+                    Text("Preamp Otomatis", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "Menurunkan level sesuai boost EQ, bass, dan treble agar tidak pecah. " +
+                            "Aktif sekarang: ${formatDb(effectiveHeadroom)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = vm.autoPreamp,
+                    onCheckedChange = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        vm.setAutoPreamp(it)
+                    }
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
                     Text("Kompensasi Loudness", style = MaterialTheme.typography.titleSmall)
                     Text(
-                        "Menjaga level efek saat headroom digunakan.",
+                        "Mengembalikan sebagian volume saat preamp menurun. Matikan jika suara terdengar pecah.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
