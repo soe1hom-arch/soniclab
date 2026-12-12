@@ -34,7 +34,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
-private const val DEFAULT_HEADROOM_DB = -1.5f
+private const val DEFAULT_HEADROOM_DB = 0f
 private const val HEADROOM_MIN_DB = AudioHeadroomBridge.MIN_HEADROOM_DB
 private const val HEADROOM_MAX_DB = 0f
 private const val REVERB_WET_MAX = 0.4f
