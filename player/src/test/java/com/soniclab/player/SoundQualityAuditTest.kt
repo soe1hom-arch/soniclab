@@ -20,6 +20,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.log10
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -92,7 +93,8 @@ class SoundQualityAuditTest {
             val probeStart = 12000 * 2
             val probe = out.copyOfRange(probeStart, minOf(out.size, 16000 * 2))
             val measDb = rmsDb(probe) - rmsDb(input.copyOfRange(probeStart, minOf(input.size, 16000 * 2)))
-            sb.append("EQ band ${freqs[b]}Hz: set=+2.0 dB measured=${"%.2f".format(measDb)} dB\n")
+            sb.append("EQ band ${freqs[b]}Hz: set=+2.0 dB measured=${"%.2f".format(measDb)} dB
+")
         }
 
         // Tempo / pitch duration ratios: timeStretch factor is a stretch ratio
@@ -100,10 +102,13 @@ class SoundQualityAuditTest {
         val data = PcmData(sineFrames(22050, 440f, 0.4f), sr, 2)
         val t2 = PcmProcessor.timeStretch(data, 2f, StretchQuality.HIGH)
         val t05 = PcmProcessor.timeStretch(data, 0.5f, StretchQuality.HIGH)
-        sb.append("Stretch 2.00x (speed 0.5x) duration ratio: ${"%.3f".format(t2.samples.size / 2.0 / 22050)} (ideal 2.0)\n")
-        sb.append("Stretch 0.50x (speed 2.0x) duration ratio: ${"%.3f".format(t05.samples.size / 2.0 / 22050)} (ideal 0.5)\n")
+        sb.append("Stretch 2.00x (speed 0.5x) duration ratio: ${"%.3f".format(t2.samples.size / 2.0 / 22050)} (ideal 2.0)
+")
+        sb.append("Stretch 0.50x (speed 2.0x) duration ratio: ${"%.3f".format(t05.samples.size / 2.0 / 22050)} (ideal 0.5)
+")
         val p12 = PcmProcessor.pitchShift(data, 12f, StretchQuality.HIGH)
-        sb.append("Pitch +12st duration ratio: ${"%.3f".format(p12.samples.size / 2.0 / 22050)} (ideal 1.0)\n")
+        sb.append("Pitch +12st duration ratio: ${"%.3f".format(p12.samples.size / 2.0 / 22050)} (ideal 1.0)
+")
 
         // Limiter on/off.
         val hot = sineFrames(16384, 62.5f, 0.9f)
@@ -113,36 +118,63 @@ class SoundQualityAuditTest {
         val noLim = runPipeline(defaultChain(), hot)
         AudioLimiterBridge.processor.enabled = true
         AudioEqualizerBridge.resetAll()
-        sb.append("Limiter ON peak=${"%.4f".format(peak(withLim))} (raw boost would reach ~1.13)\n")
-        sb.append("Limiter OFF peak=${"%.4f".format(peak(noLim))} (hard-clipped at 1.0)\n")
+        sb.append("Limiter ON peak=${"%.4f".format(peak(withLim))} (raw boost would reach ~1.13)
+")
+        sb.append("Limiter OFF peak=${"%.4f".format(peak(noLim))} (hard-clipped at 1.0)
+")
 
-        System.out.println("AUDIT\n" + sb + "END_AUDIT")
+        System.out.println("AUDIT
+" + sb + "END_AUDIT")
         assertTrue(true)
     }
 
     @Test
     fun defaultChain_addsNoColoration() {
-        // The default chain applies headroom (-1.5 dB) and base gain (+3 dB),
-        // so the net effect is ~+1.5 dB.  Verify the output is a clean,
-        // frequency-accurate gain — no harmonic distortion or clipping.
-        val input = sineFrames(8192, 997f, 0.3f)
+        // Latency-tolerant: measure the steady-state gain of a 1 kHz tone and
+        // the residual (distortion + noise) outside the fundamental.
+        val frames = 16384
+        val freq = 1000.0
+        val inAmp = 0.3
+        val input = sineFrames(frames, freq.toFloat(), inAmp.toFloat())
         val out = runPipeline(defaultChain(), input)
-        val n = input.size / 2
-        assertTrue("output has enough frames: ${out.size / 2} vs $n", out.size / 2 >= n)
-        // Expected net gain: headroom (-1.5 dB) + baseGain (+3 dB) = +1.5 dB
-        val expectedGainDb = AudioHeadroomBridge.headroomDb +
-            AudioGainBridge.baseGainDb + AudioGainBridge.processor.effectCompensationDb
-        val expectedGainLin = 10f.pow(expectedGainDb / 20f)
-        // Check that every sample is proportionally scaled (no clipping, no coloration).
-        var maxRatioDiff = 0f
-        for (i in 0 until n * 2) {
-            if (abs(input[i]) > 1e-6f) {
-                val ratio = out[i] / input[i]
-                maxRatioDiff = maxOf(maxRatioDiff, abs(ratio - expectedGainLin))
-            }
+        assertTrue("output has enough frames: ${out.size / 2} vs $frames", out.size / 2 >= frames)
+        assertTrue("output must be finite", out.all { it.isFinite() })
+
+        val expectedGainDb = (AudioHeadroomBridge.headroomDb +
+            AudioGainBridge.baseGainDb + AudioGainBridge.processor.effectCompensationDb).toDouble()
+
+        // 4410 frames at 44.1 kHz = exactly 100 cycles of 1 kHz -> exact projection.
+        val start = 8192
+        val len = 4410
+        var sc = 0.0
+        var ss = 0.0
+        var power = 0.0
+        for (k in 0 until len) {
+            val i = start + k
+            val x = out[i * 2].toDouble()
+            val w = 2.0 * PI * freq * i / sr
+            sc += x * cos(w)
+            ss += x * sin(w)
+            power += x * x
         }
-        assertTrue("max ratio diff $maxRatioDiff (expect ~0, gain=${"%.2f".format(expectedGainLin)}x)", maxRatioDiff < 0.01f)
-        assertTrue("peak within [-1, 1]", out.maxOfOrNull { abs(it) }?.let { it <= 1.001f } == true)
+        val a = 2.0 * sc / len
+        val b = 2.0 * ss / len
+        val amp = sqrt(a * a + b * b)
+        val measuredGainDb = 20.0 * log10(amp / inAmp)
+
+        val totalMs = power / len
+        val fundMs = amp * amp / 2.0
+        val residualDb = 10.0 * log10((totalMs - fundMs).coerceAtLeast(1e-18) / fundMs)
+
+        assertTrue(
+            "gain ${"%.2f".format(measuredGainDb)} dB vs expected ${"%.2f".format(expectedGainDb)} dB",
+            abs(measuredGainDb - expectedGainDb) < 0.2
+        )
+        assertTrue(
+            "distortion+noise ${"%.1f".format(residualDb)} dB relative to tone (expect < -60 dB)",
+            residualDb < -60.0
+        )
+        assertTrue("peak within [-1, 1]", out.maxOf { abs(it) } <= 1.001f)
     }
 
     @Test
