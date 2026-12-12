@@ -21,6 +21,9 @@ import kotlin.math.roundToInt
  *   "sometimes not work" mid-track. With an always-active processor the
  *   subclass just passes audio through while its effect is off, and toggling
  *   takes effect on the very next buffer.
+ * - In the float domain intermediate stages do NOT clip at 0 dBFS: overs are
+ *   passed on so the final limiter can handle them smoothly. Only the final
+ *   [LimiterAudioProcessor] stage hard-limits the float output to +/-1.
  *
  * Subclasses process interleaved float frames and return an array of
  * `frames * outputChannels` values (upmixing is supported by overriding
@@ -169,7 +172,14 @@ abstract class PcmAudioProcessor : AudioProcessor {
         val bytes = ByteBuffer.allocate(values.size * bytesPerSample)
             .order(ByteOrder.nativeOrder())
         if (encoding == C.ENCODING_PCM_FLOAT) {
-            for (v in values) bytes.putFloat(v.coerceIn(-1f, 1f))
+            // Only the final limiter hard-limits at 0 dBFS. Intermediate stages
+            // keep overs so the limiter can reduce them smoothly instead of
+            // receiving already-clipped audio.
+            val limit = if (this is LimiterAudioProcessor) 1f else STAGE_FLOAT_LIMIT
+            for (v in values) {
+                val s = if (v.isNaN()) 0f else v.coerceIn(-limit, limit)
+                bytes.putFloat(s)
+            }
         } else {
             encode16(values, bytes)
         }
@@ -185,7 +195,13 @@ abstract class PcmAudioProcessor : AudioProcessor {
     private fun encode16(values: FloatArray, bytes: ByteBuffer) {
         if (values.isEmpty()) return
         for (v in values) {
-            bytes.putShort((v.coerceIn(-1f, 1f) * 32768f).roundToInt().coerceIn(-32768, 32767).toShort())
+            val s = if (v.isNaN()) 0f else v
+            bytes.putShort((s.coerceIn(-1f, 1f) * 32768f).roundToInt().coerceIn(-32768, 32767).toShort())
         }
+    }
+
+    private companion object {
+        /** About +24 dB: only a guard against Inf/runaway values, not a musical clip. */
+        const val STAGE_FLOAT_LIMIT = 16f
     }
 }
