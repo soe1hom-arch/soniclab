@@ -12,14 +12,17 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * Real-time bass/treble tone control using RBJ low/high-shelf biquads.
+ * Real-time bass/treble tone control using RBJ low/high-shelf biquads
+ * (transposed direct form II, double precision).
  *
  * Works on every device (no AudioEffect session required) and on PCM16/float
  * tracks, and applies immediately to the currently playing track. At 0 dB
- * for both bands every coefficient is an exact identity, so there is no
- * coloration unless the user changes something.
+ * for both bands the filters are bypassed, so there is no coloration unless
+ * the user changes something. Coefficient changes are ramped across each
+ * buffer to avoid zipper noise, and the processor stays active until the
+ * filters have ramped back to identity.
  *
- * State per channel: 2 racks (bass => treble cascade) x (x1,x2,y1,y2).
+ * State per channel: bass (z1, z2) then treble (z1, z2).
  */
 class ToneAudioProcessor : PcmAudioProcessor() {
 
@@ -29,15 +32,18 @@ class ToneAudioProcessor : PcmAudioProcessor() {
     @Volatile
     var trebleDb: Float = 0f
 
-    private var cachedBassDb = 0f
-    private var cachedTrebleDb = 0f
-    private var bassA = FloatArray(3)
-    private var bassB = FloatArray(2)
-    private var trebleA = FloatArray(3)
-    private var trebleB = FloatArray(2)
-    private var state = FloatArray(0)
+    private var appliedBassDb = 0f
+    private var appliedTrebleDb = 0f
 
-    override fun isEffectActive(): Boolean = bassDb != 0f || trebleDb != 0f
+    // Layout: [bass b0 b1 b2 a1 a2][treble b0 b1 b2 a1 a2]
+    private val current = identityCoeffs()
+    private val target = identityCoeffs()
+    private val work = DoubleArray(COEFF_TOTAL)
+    private var state = DoubleArray(0)
+    private var stateChannels = 0
+
+    override fun isEffectActive(): Boolean =
+        bassDb != 0f || trebleDb != 0f || appliedBassDb != 0f || appliedTrebleDb != 0f
 
     override fun onFormatChanged() {
         resetState()
@@ -48,94 +54,144 @@ class ToneAudioProcessor : PcmAudioProcessor() {
     }
 
     private fun resetState() {
-        cachedBassDb = Float.NaN
-        cachedTrebleDb = Float.NaN
-        state = FloatArray(inputChannels * 8)
+        state = DoubleArray(0)
+        stateChannels = 0
+        appliedBassDb = 0f
+        appliedTrebleDb = 0f
+        identityInto(current)
+        identityInto(target)
+    }
+
+    private fun ensureState(channels: Int) {
+        if (channels != stateChannels || state.size != channels * STATE_PER_CHANNEL) {
+            stateChannels = channels
+            state = DoubleArray(channels * STATE_PER_CHANNEL)
+        }
+    }
+
+    private fun computeTarget(bass: Float, treble: Float) {
+        val fs = sampleRateHz.toDouble()
+        if (bass == 0f) {
+            setIdentity(target, 0)
+        } else {
+            shelfCoeffs(fs, BASS_FREQ_HZ.toDouble(), bass.toDouble(), true, target, 0)
+        }
+        if (treble == 0f) {
+            setIdentity(target, COEFF_COUNT)
+        } else {
+            shelfCoeffs(fs, TREBLE_FREQ_HZ.toDouble(), treble.toDouble(), false, target, COEFF_COUNT)
+        }
     }
 
     override fun processSamples(input: FloatArray, frames: Int): FloatArray {
-        updateCoeffs()
-        for (i in input.indices) {
-            val c = i % inputChannels
-            val base = c * 8
-            val x0 = input[i]
+        val ch = inputChannels.coerceAtLeast(1)
+        ensureState(ch)
 
-            // Bass shelf.
-            val x1 = state[base]
-            val x2 = state[base + 1]
-            val y1 = state[base + 2]
-            val y2 = state[base + 3]
-            val bass = bassA[0] * x0 + bassA[1] * x1 + bassA[2] * x2 - bassB[0] * y1 - bassB[1] * y2
-            state[base] = x0
-            state[base + 1] = x1
-            state[base + 2] = bass
-            state[base + 3] = y1
+        val bass = bassDb.coerceIn(-6f, 6f)
+        val treble = trebleDb.coerceIn(-6f, 6f)
+        val ramping = bass != appliedBassDb || treble != appliedTrebleDb
+        if (ramping) computeTarget(bass, treble)
 
-            // Treble shelf (cascaded after bass).
-            val tx1 = state[base + 4]
-            val tx2 = state[base + 5]
-            val ty1 = state[base + 6]
-            val ty2 = state[base + 7]
-            val treble = trebleA[0] * bass + trebleA[1] * tx1 + trebleA[2] * tx2 - trebleB[0] * ty1 - trebleB[1] * ty2
-            state[base + 4] = bass
-            state[base + 5] = tx1
-            state[base + 6] = treble
-            state[base + 7] = ty1
+        val totalFrames = input.size / ch
+        if (totalFrames <= 0) return input
 
-            input[i] = treble
+        for (f in 0 until totalFrames) {
+            val coef: DoubleArray
+            if (ramping) {
+                val t = (f + 1).toDouble() / totalFrames
+                for (k in work.indices) work[k] = current[k] + (target[k] - current[k]) * t
+                coef = work
+            } else {
+                coef = current
+            }
+
+            for (c in 0 until ch) {
+                val idx = f * ch + c
+                val base = c * STATE_PER_CHANNEL
+                var x = input[idx].toDouble()
+
+                // Bass shelf.
+                var y = coef[0] * x + state[base]
+                state[base] = coef[1] * x - coef[3] * y + state[base + 1]
+                state[base + 1] = coef[2] * x - coef[4] * y
+                x = y
+
+                // Treble shelf (cascaded after bass).
+                y = coef[5] * x + state[base + 2]
+                state[base + 2] = coef[6] * x - coef[8] * y + state[base + 3]
+                state[base + 3] = coef[7] * x - coef[9] * y
+
+                input[idx] = y.toFloat()
+            }
+        }
+
+        if (ramping) {
+            System.arraycopy(target, 0, current, 0, current.size)
+            appliedBassDb = bass
+            appliedTrebleDb = treble
         }
         return input
     }
 
-    private fun updateCoeffs() {
-        val bass = bassDb.coerceIn(-6f, 6f)
-        val treble = trebleDb.coerceIn(-6f, 6f)
-        if (bass == cachedBassDb && treble == cachedTrebleDb) return
-        cachedBassDb = bass
-        cachedTrebleDb = treble
-        val (ba, bb) = shelfCoeffs(sampleRateHz, BASS_FREQ_HZ, bass, SHELF_Q)
-        bassA = ba
-        bassB = bb
-        val (ta, tb) = shelfCoeffs(sampleRateHz, TREBLE_FREQ_HZ, treble, SHELF_Q)
-        trebleA = ta
-        trebleB = tb
-    }
-
-    private fun shelfCoeffs(fs: Int, fc: Float, gainDb: Float, q: Float): Pair<FloatArray, FloatArray> {
-        // RBJ audio-eq-cookbook low/high shelf. Low=boost/cut below the
-        // crossover, high=above it; at 0 dB every coefficient collapses to
-        // an identity filter.
-        val a = 10f.pow(gainDb / 40f)
-        val w0 = 2.0f * PI.toFloat() * fc / fs
+    private fun shelfCoeffs(
+        fs: Double,
+        fc: Double,
+        gainDb: Double,
+        isLow: Boolean,
+        out: DoubleArray,
+        offset: Int
+    ) {
+        // RBJ audio-eq-cookbook low/high shelf.
+        val a = 10.0.pow(gainDb / 40.0)
+        val w0 = 2.0 * PI * fc / fs
         val c = cos(w0)
-        val alpha = sin(w0) / (2f * q)
-        val isLow = fc < 1000f
+        val alpha = sin(w0) / (2.0 * SHELF_Q)
         val sqrtA = sqrt(a)
-        val signC = if (isLow) -1f else 1f
-        val signA1 = if (isLow) 1f else -1f
+        val signC = if (isLow) -1.0 else 1.0
+        val signA1 = if (isLow) 1.0 else -1.0
 
-        val ap1 = a + 1f
-        val am1 = a - 1f
-        val b0 = a * (ap1 + am1 * c * signC + 2f * sqrtA * alpha)
-        val b1 = -2f * a * ((a + 1f) * c + am1 * signC)
-        val b2 = a * (ap1 + am1 * c * signC - 2f * sqrtA * alpha)
-        val a0 = ap1 - am1 * c * signC + 2f * sqrtA * alpha
-        val a1 = -2f * (am1 * signA1 + (a + 1f) * c)
-        val a2 = ap1 - am1 * c * signC - 2f * sqrtA * alpha
+        val ap1 = a + 1.0
+        val am1 = a - 1.0
+        val b0 = a * (ap1 + am1 * c * signC + 2.0 * sqrtA * alpha)
+        val b1 = -2.0 * a * (ap1 * c + am1 * signC)
+        val b2 = a * (ap1 + am1 * c * signC - 2.0 * sqrtA * alpha)
+        val a0 = ap1 - am1 * c * signC + 2.0 * sqrtA * alpha
+        val a1 = -2.0 * (am1 * signA1 + ap1 * c)
+        val a2 = ap1 - am1 * c * signC - 2.0 * sqrtA * alpha
 
-        val norm = 1f / a0
-        return FloatArray(3) { index ->
-            when (index) {
-                0 -> b0 * norm
-                1 -> b1 * norm
-                else -> b2 * norm
-            }
-        } to FloatArray(2) { index -> if (index == 0) a1 * norm else a2 * norm }
+        val norm = 1.0 / a0
+        out[offset] = b0 * norm
+        out[offset + 1] = b1 * norm
+        out[offset + 2] = b2 * norm
+        out[offset + 3] = a1 * norm
+        out[offset + 4] = a2 * norm
     }
 
     companion object {
         private const val BASS_FREQ_HZ = 150f
         private const val TREBLE_FREQ_HZ = 3200f
-        private const val SHELF_Q = 0.71f
+        private const val SHELF_Q = 0.71
+        private const val COEFF_COUNT = 5
+        private const val COEFF_TOTAL = COEFF_COUNT * 2
+        private const val STATE_PER_CHANNEL = 4
+
+        private fun identityCoeffs(): DoubleArray {
+            val arr = DoubleArray(COEFF_TOTAL)
+            identityInto(arr)
+            return arr
+        }
+
+        private fun identityInto(arr: DoubleArray) {
+            setIdentity(arr, 0)
+            setIdentity(arr, COEFF_COUNT)
+        }
+
+        private fun setIdentity(arr: DoubleArray, offset: Int) {
+            arr[offset] = 1.0
+            arr[offset + 1] = 0.0
+            arr[offset + 2] = 0.0
+            arr[offset + 3] = 0.0
+            arr[offset + 4] = 0.0
+        }
     }
 }
