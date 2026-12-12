@@ -34,7 +34,7 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 private const val DEFAULT_HEADROOM_DB = -1.5f
-private const val HEADROOM_MIN_DB = -3f
+private const val HEADROOM_MIN_DB = AudioHeadroomBridge.MIN_HEADROOM_DB
 private const val HEADROOM_MAX_DB = 0f
 private const val REVERB_WET_MAX = 0.4f
 private const val PITCH_MAX_ST = 12f
@@ -50,12 +50,18 @@ class EqualizerViewModel(private val container: AppContainer) : ViewModel() {
     val loudnessMatchEnabled = container.settingsRepository.loudnessMatchEnabled
     val userPresets = container.settingsRepository.userPresets
 
-    // Satu sumber kebenaran untuk headroom: UI langsung mengikuti slider,
-    // penyimpanan ke DataStore ditunda (debounce).
+    // Headroom yang dipilih pengguna (slider). Disimpan ke DataStore dengan debounce.
     private val _headroomDb = MutableStateFlow(
         AudioHeadroomBridge.headroomDb.coerceIn(HEADROOM_MIN_DB, HEADROOM_MAX_DB)
     )
     val headroomDb: StateFlow<Float> = _headroomDb.asStateFlow()
+
+    // Headroom yang benar-benar dipakai (sudah memperhitungkan Preamp Otomatis).
+    private val _effectiveHeadroomDb = MutableStateFlow(_headroomDb.value)
+    val effectiveHeadroomDb: StateFlow<Float> = _effectiveHeadroomDb.asStateFlow()
+
+    var autoPreamp by mutableStateOf(true)
+        private set
 
     var effectsBypassActive by mutableStateOf(AudioBypassBridge.abBypass)
         private set
@@ -104,22 +110,41 @@ class EqualizerViewModel(private val container: AppContainer) : ViewModel() {
 
     fun setLoudnessMatchEnabled(enabled: Boolean) {
         AudioGainBridge.loudnessMatchEnabled = enabled
-        reapplyHeadroom()
+        applyHeadroom()
         container.appScope.launch { container.settingsRepository.setLoudnessMatchEnabled(enabled) }
     }
 
-    /** Memaksa bridge menghitung ulang gain dengan nilai headroom saat ini. */
-    private fun reapplyHeadroom() {
-        AudioHeadroomBridge.headroomDb = _headroomDb.value
-    }
+    // ---- Headroom / Preamp ----
 
     fun setHeadroom(value: Float) {
-        val db = value.coerceIn(HEADROOM_MIN_DB, HEADROOM_MAX_DB)
-        _headroomDb.value = db
-        AudioHeadroomBridge.headroomDb = db
+        _headroomDb.value = value.coerceIn(HEADROOM_MIN_DB, HEADROOM_MAX_DB)
+        applyHeadroom()
         persistDebounced("headroom") {
             container.settingsRepository.setHeadroomDb(_headroomDb.value)
         }
+    }
+
+    fun setAutoPreamp(enabled: Boolean) {
+        autoPreamp = enabled
+        applyHeadroom()
+    }
+
+    /** Preamp minimum agar boost EQ/treble/bass tidak melewati 0 dBFS. */
+    private fun requiredPreampDb(): Float {
+        val maxBandDb = (container.audioEffects.bandGains.value.maxOrNull() ?: 0)
+            .coerceAtLeast(0) / 100f
+        val trebleBoost = trebleDb.coerceAtLeast(0f)
+        val bassBoost = bassStrength.value.toInt().coerceIn(0, 1000) / 1000f * 3f
+        return -(maxBandDb + trebleBoost * 0.5f + bassBoost)
+    }
+
+    /** Menghitung headroom efektif dan mengirimkannya ke bridge. */
+    private fun applyHeadroom() {
+        val manual = _headroomDb.value
+        val effective = if (autoPreamp) minOf(manual, requiredPreampDb()) else manual
+        val safe = effective.coerceIn(HEADROOM_MIN_DB, HEADROOM_MAX_DB)
+        _effectiveHeadroomDb.value = safe
+        AudioHeadroomBridge.headroomDb = safe
     }
 
     var balance by mutableFloatStateOf(AudioBalanceBridge.balance)
@@ -172,6 +197,7 @@ class EqualizerViewModel(private val container: AppContainer) : ViewModel() {
 
     fun applyPreset(preset: Preset) {
         container.audioEffects.applyPreset(preset)
+        applyHeadroom()
         eqPersistJob?.cancel()
         val gains = container.audioEffects.bandGains.value
             .mapIndexed { index, gain -> index to gain }
@@ -238,7 +264,7 @@ class EqualizerViewModel(private val container: AppContainer) : ViewModel() {
 
         val headroom = preset.headroomDb.coerceIn(HEADROOM_MIN_DB, HEADROOM_MAX_DB)
         _headroomDb.value = headroom
-        AudioHeadroomBridge.headroomDb = headroom
+        applyHeadroom()
 
         val pitch = preset.pitchSemitones.coerceIn(-PITCH_MAX_ST, PITCH_MAX_ST)
         container.playerController.setPitchSemitones(pitch)
@@ -264,12 +290,14 @@ class EqualizerViewModel(private val container: AppContainer) : ViewModel() {
 
     fun setBandGain(band: Int, gainMb: Int) {
         container.audioEffects.setBandGain(band, gainMb)
+        applyHeadroom()
         persistCustomEqDebounced()
     }
 
     fun setBass(value: Int) {
         val clamped = value.coerceIn(0, 1000)
         container.audioEffects.setBassStrength(clamped.toShort())
+        applyHeadroom()
         pendingBass = clamped
         persistCustomEqDebounced()
     }
@@ -358,6 +386,11 @@ class EqualizerViewModel(private val container: AppContainer) : ViewModel() {
     val playbackPitch: Float
         get() = container.playerController.uiState.value.playbackPitch
 
+    init {
+        // Dipanggil setelah semua properti (trebleDb, dll.) terinisialisasi.
+        applyHeadroom()
+    }
+
     fun matchesUserPreset(preset: UserPreset, gains: List<Int>, bass: Int, headroom: Float, pitch: Float): Boolean {
         fun close(a: Float, b: Float) = abs(a - b) < 0.02f
         return gains.indices.all { gains[it] == (preset.bandGainsMb[it] ?: 0) } &&
@@ -384,6 +417,7 @@ class EqualizerViewModel(private val container: AppContainer) : ViewModel() {
     fun updateTreble(value: Float) {
         trebleDb = value.coerceIn(-6f, 6f)
         AudioToneBridge.trebleDb = trebleDb
+        applyHeadroom()
         persistDebounced("treble") { container.settingsRepository.setTrebleDb(trebleDb) }
     }
 
