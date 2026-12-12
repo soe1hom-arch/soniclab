@@ -22,8 +22,11 @@ import com.soniclab.ai.AiEnhancer
  *
  * Enhancer output is never hard-clamped here: a per-sample clamp at ±1 would
  * flat-top peaks into harsh "pecah" distortion before the final limiter ever
- * sees them. Overshoot is smoothed by the enhancer's own soft limiter and
- * caught by [LimiterAudioProcessor] at the end of the chain instead.
+ * sees them. Overshoot is caught by [LimiterAudioProcessor] at the end of
+ * the chain instead.
+ *
+ * Pending samples live in a primitive FloatArray (no boxing) so the audio
+ * thread does not trigger garbage collection.
  */
 class EnhanceAudioProcessor : PcmAudioProcessor() {
 
@@ -33,32 +36,57 @@ class EnhanceAudioProcessor : PcmAudioProcessor() {
     @Volatile
     var enabled: Boolean = false
 
-    private val pending = ArrayList<Float>()
+    private var pending = FloatArray(0)
+    private var pendingSize = 0
+    private var channelBuf: Array<FloatArray> = emptyArray()
 
     override fun isEffectActive(): Boolean = enabled && enhancer != null
 
+    private fun appendPending(input: FloatArray) {
+        val needed = pendingSize + input.size
+        if (needed > pending.size) pending = pending.copyOf(maxOf(pending.size * 2, needed))
+        System.arraycopy(input, 0, pending, pendingSize, input.size)
+        pendingSize = needed
+    }
+
     override fun processSamples(input: FloatArray, frames: Int): FloatArray {
-        for (v in input) pending.add(v)
-        val e = enhancer ?: return FloatArray(0)
-        val chunkSamples = frameChunk * inputChannels
-        val chunks = pending.size / chunkSamples
+        val e = enhancer
+        if (!enabled || e == null) {
+            pendingSize = 0
+            return input
+        }
+        appendPending(input)
+
+        val chunkFrames = frameChunk
+        val channels = inputChannels
+        val chunkSamples = chunkFrames * channels
+        val chunks = pendingSize / chunkSamples
         if (chunks == 0) return FloatArray(0)
+
+        if (channelBuf.size != channels || channelBuf.firstOrNull()?.size != chunkFrames) {
+            channelBuf = Array(channels) { FloatArray(chunkFrames) }
+        }
 
         val result = FloatArray(chunks * chunkSamples)
         var write = 0
+        var read = 0
         repeat(chunks) {
-            val slice = FloatArray(chunkSamples) { pending[it] }
-            pending.subList(0, chunkSamples).clear()
-            val perChannel = Array(inputChannels) { c ->
-                FloatArray(frameChunk) { slice[it * inputChannels + c] }
+            for (c in 0 until channels) {
+                val buf = channelBuf[c]
+                for (f in 0 until chunkFrames) buf[f] = pending[read + f * channels + c]
             }
-            val enhanced = Array(inputChannels) { c -> e.enhance(perChannel[c]) }
-            for (frame in 0 until frameChunk) {
-                for (c in 0 until inputChannels) {
-                    result[write++] = guardSample(enhanced[c][frame])
+            val enhanced = Array(channels) { c -> e.enhance(channelBuf[c]) }
+            for (f in 0 until chunkFrames) {
+                for (c in 0 until channels) {
+                    result[write++] = guardSample(enhanced[c][f])
                 }
             }
+            read += chunkSamples
         }
+
+        val remaining = pendingSize - read
+        if (remaining > 0) System.arraycopy(pending, read, pending, 0, remaining)
+        pendingSize = remaining
         return result
     }
 
@@ -67,29 +95,29 @@ class EnhanceAudioProcessor : PcmAudioProcessor() {
         if (!enabled) {
             // Stale frames buffered while the effect was active must not be
             // released at EOS after the user switched it off mid-track.
-            pending.clear()
+            pendingSize = 0
             return
         }
-        val remainingFrames = pending.size / inputChannels
+        val channels = inputChannels
+        val remainingFrames = pendingSize / channels
         if (remainingFrames <= 0) return
-        val slice = FloatArray(pending.size) { pending[it] }
-        val perChannel = Array(inputChannels) { c ->
-            FloatArray(remainingFrames) { slice[it * inputChannels + c] }
+        val perChannel = Array(channels) { c ->
+            FloatArray(remainingFrames) { pending[it * channels + c] }
         }
-        val enhanced = Array(inputChannels) { c -> e.enhance(perChannel[c]) }
-        val result = FloatArray(remainingFrames * inputChannels)
+        val enhanced = Array(channels) { c -> e.enhance(perChannel[c]) }
+        val result = FloatArray(remainingFrames * channels)
         var write = 0
         for (frame in 0 until remainingFrames) {
-            for (c in 0 until inputChannels) {
+            for (c in 0 until channels) {
                 result[write++] = guardSample(enhanced[c][frame])
             }
         }
         appendOutput(result)
-        pending.clear()
+        pendingSize = 0
     }
 
     override fun onFlush() {
-        pending.clear()
+        pendingSize = 0
     }
 
     /** Passes real samples through; guards NaN/Inf from a broken model. */
