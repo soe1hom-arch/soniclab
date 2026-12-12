@@ -41,6 +41,14 @@ android {
     testOptions {
         unitTests {
             isReturnDefaultValues = true
+            all {
+                it.testLogging {
+                    events("failed")
+                    exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+                    showStackTraces = true
+                    showStandardStreams = false
+                }
+            }
         }
     }
 }
