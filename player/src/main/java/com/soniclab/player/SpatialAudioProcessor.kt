@@ -8,7 +8,6 @@ package com.soniclab.player
 import android.util.Log
 import androidx.media3.common.audio.AudioProcessor
 import kotlin.math.PI
-import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.max
@@ -126,30 +125,16 @@ class SpatialAudioProcessor : PcmAudioProcessor() {
             }
         }
 
+        // Tidak ada soft-clip di sini: puncak > 0 dBFS diteruskan ke limiter
+        // akhir, yang meredamnya dengan mulus tanpa distorsi harmonik.
         if (hrtf || spatial3d || spatial8d || surround) {
             val count = minOf(out.size, frames * outputChannels)
             for (i in 0 until count) {
-                out[i] = softClip(out[i] * SPATIAL_OUTPUT_GAIN)
+                out[i] = out[i] * SPATIAL_OUTPUT_GAIN
             }
         }
 
         return out
-    }
-
-    private fun softClip(value: Float): Float {
-        val absolute = abs(value)
-
-        if (absolute <= SOFT_CLIP_THRESHOLD) {
-            return value
-        }
-
-        val overflow =
-            (absolute - SOFT_CLIP_THRESHOLD) / (1f - SOFT_CLIP_THRESHOLD)
-
-        val shaped = SOFT_CLIP_THRESHOLD +
-                (1f - SOFT_CLIP_THRESHOLD) * (overflow / (1f + overflow))
-
-        return if (value >= 0f) shaped else -shaped
     }
 
     override fun onFormatChanged() {
@@ -552,7 +537,6 @@ class SpatialAudioProcessor : PcmAudioProcessor() {
         private const val ECHO_DELAY_SECONDS = 0.38f
         private const val ECHO_FEEDBACK = 0.1f
         private const val SPATIAL_OUTPUT_GAIN = 0.82f
-        private const val SOFT_CLIP_THRESHOLD = 0.98f
 
         // Penyetelan 8D gaya YouTube.
         private const val SIDE_KEEP = 0.35f
