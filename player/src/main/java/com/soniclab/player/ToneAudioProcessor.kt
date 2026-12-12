@@ -18,9 +18,10 @@ import kotlin.math.sqrt
  * Works on every device (no AudioEffect session required) and on PCM16/float
  * tracks, and applies immediately to the currently playing track. At 0 dB
  * for both bands the filters are bypassed, so there is no coloration unless
- * the user changes something. Coefficient changes are ramped across each
- * buffer to avoid zipper noise, and the processor stays active until the
- * filters have ramped back to identity.
+ * the user changes something. The first buffer after a format change or
+ * flush uses the target coefficients directly; later changes are ramped
+ * across each buffer to avoid zipper noise, and the processor stays active
+ * until the filters have ramped back to identity.
  *
  * State per channel: bass (z1, z2) then treble (z1, z2).
  */
@@ -34,6 +35,7 @@ class ToneAudioProcessor : PcmAudioProcessor() {
 
     private var appliedBassDb = 0f
     private var appliedTrebleDb = 0f
+    private var fresh = true
 
     // Layout: [bass b0 b1 b2 a1 a2][treble b0 b1 b2 a1 a2]
     private val current = identityCoeffs()
@@ -58,6 +60,7 @@ class ToneAudioProcessor : PcmAudioProcessor() {
         stateChannels = 0
         appliedBassDb = 0f
         appliedTrebleDb = 0f
+        fresh = true
         identityInto(current)
         identityInto(target)
     }
@@ -89,8 +92,18 @@ class ToneAudioProcessor : PcmAudioProcessor() {
 
         val bass = bassDb.coerceIn(-6f, 6f)
         val treble = trebleDb.coerceIn(-6f, 6f)
-        val ramping = bass != appliedBassDb || treble != appliedTrebleDb
-        if (ramping) computeTarget(bass, treble)
+        val changed = bass != appliedBassDb || treble != appliedTrebleDb
+        if (changed) computeTarget(bass, treble)
+
+        var ramping = changed
+        if (changed && fresh) {
+            // First buffer after configure/flush: apply the target at once.
+            System.arraycopy(target, 0, current, 0, current.size)
+            appliedBassDb = bass
+            appliedTrebleDb = treble
+            ramping = false
+        }
+        fresh = false
 
         val totalFrames = input.size / ch
         if (totalFrames <= 0) return input
