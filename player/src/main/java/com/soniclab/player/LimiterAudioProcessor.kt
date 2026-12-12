@@ -7,21 +7,20 @@ package com.soniclab.player
 
 import kotlin.math.abs
 import kotlin.math.exp
+import kotlin.math.log10
 import kotlin.math.max
 
 /**
- * Final safety stage of the playback chain: a transparent peak limiter that
- * scales whole frames down instead of letting hard clipping truncate samples.
- * Boosting presets (bass + treble) can push peaks past full scale; the limiter
- * catches that at the end, so loud tracks stay clean instead of "pecah".
+ * Final safety stage of the playback chain: a look-ahead peak limiter that
+ * works per frame. The audio is delayed by [LOOKAHEAD_MS] while a smoothed
+ * gain envelope pulls the level down before the peak arrives, so there is no
+ * hard clipping and no block-wise gain steps.
  *
- * Attack is instantaneous (the transient frame itself is attenuated, so there
- * is no click); release is slow to avoid pumping.
+ * Attack is fast but smoothed (no clicks); release is slow to avoid pumping.
  */
 class LimiterAudioProcessor : PcmAudioProcessor() {
 
     @Volatile
-    /** Kept for settings/API compatibility; the safety stage is always active. */
     @Deprecated("The final safety limiter is always active")
     var enabled: Boolean = true
 
@@ -39,66 +38,118 @@ class LimiterAudioProcessor : PcmAudioProcessor() {
     @Volatile
     var threshold: Float = DEFAULT_THRESHOLD
 
-    private var currentGain = 1f
-    private val lookaheadBuffer = FloatArray(LOOKAHEAD_FRAMES)
-    private var lookaheadPos = 0
-    private var lookaheadFilled = false
+    private var envGain = 1f
+    private var holdGain = 1f
+    private var holdCount = 0
+
+    private var delayBuf = FloatArray(0)
+    private var delayFrames = 0
+    private var delayChannels = 0
+    private var delayPos = 0
 
     override fun isEffectActive(): Boolean = true
 
-    override fun processSamples(input: FloatArray, frames: Int): FloatArray {
-        // Scan ahead to find the peak in the lookahead window so transients
-        // are attenuated *before* they hit the output — no more hard-clip
-        // clicks on bass attacks.
-        var futurePeak = 0f
-        for (i in input.indices) futurePeak = max(futurePeak, abs(input[i]))
-        lookaheadBuffer[lookaheadPos] = futurePeak
-        lookaheadPos = (lookaheadPos + 1) % LOOKAHEAD_FRAMES
-        if (lookaheadPos == 0) lookaheadFilled = true
-
-        // Determine the worst peak the buffer has seen recently.
-        var bufferPeak = 0f
-        val count = if (lookaheadFilled) LOOKAHEAD_FRAMES else lookaheadPos
-        for (i in 0 until count) bufferPeak = max(bufferPeak, lookaheadBuffer[i])
-
-        val target = if (bufferPeak > threshold && bufferPeak > 0f) threshold / bufferPeak else 1f
-        currentGain = if (target < currentGain) {
-            target
-        } else {
-            val releaseCoef = 1f - exp(-1f / (RELEASE_MS / 1000f * sampleRateHz / frames.toFloat()))
-            currentGain + (target - currentGain) * releaseCoef
+    private fun ensureDelay(channels: Int, sampleRate: Float) {
+        val frames = (sampleRate * LOOKAHEAD_MS / 1000f).toInt().coerceAtLeast(1)
+        if (channels != delayChannels || frames != delayFrames) {
+            delayChannels = channels
+            delayFrames = frames
+            delayBuf = FloatArray(frames * channels)
+            delayPos = 0
+            resetEnvelope()
         }
-        for (i in input.indices) input[i] *= currentGain
-        val peak = input.maxOfOrNull { abs(it) } ?: 0f
-        outputPeakDb = if (peak > 0f) (20f * kotlin.math.log10(peak)).coerceAtLeast(-60f) else -60f
-        gainReductionDb = if (currentGain in 0f..1f && currentGain > 0f) {
-            (20f * kotlin.math.log10(currentGain)).coerceAtMost(0f)
+    }
+
+    private fun resetEnvelope() {
+        envGain = 1f
+        holdGain = 1f
+        holdCount = 0
+    }
+
+    override fun processSamples(input: FloatArray, frames: Int): FloatArray {
+        if (frames <= 0 || input.isEmpty()) return input
+
+        val channels = (input.size / frames).coerceAtLeast(1)
+        val sampleRate = sampleRateHz.toFloat()
+        ensureDelay(channels, sampleRate)
+
+        val thr = threshold.coerceIn(0.1f, 1f)
+        val attackCoef = exp(-1f / (ATTACK_MS / 1000f * sampleRate))
+        val releaseCoef = exp(-1f / (RELEASE_MS / 1000f * sampleRate))
+
+        val totalFrames = input.size / channels
+        var minGain = 1f
+        var outPeak = 0f
+
+        for (f in 0 until totalFrames) {
+            val base = f * channels
+
+            var p = 0f
+            for (c in 0 until channels) p = max(p, abs(input[base + c]))
+            val required = if (p > thr) thr / p else 1f
+
+            // Hold the lowest required gain for the lookahead window.
+            if (required < holdGain) {
+                holdGain = required
+                holdCount = delayFrames
+            } else if (holdCount > 0) {
+                holdCount--
+            } else {
+                holdGain = required
+            }
+
+            envGain = if (holdGain < envGain) {
+                holdGain + (envGain - holdGain) * attackCoef
+            } else {
+                holdGain + (envGain - holdGain) * releaseCoef
+            }
+            if (envGain < minGain) minGain = envGain
+
+            val dBase = delayPos * channels
+            for (c in 0 until channels) {
+                val delayed = delayBuf[dBase + c]
+                delayBuf[dBase + c] = input[base + c]
+                val out = (delayed * envGain).coerceIn(-1f, 1f)
+                input[base + c] = out
+                outPeak = max(outPeak, abs(out))
+            }
+            delayPos = (delayPos + 1) % delayFrames
+        }
+
+        outputPeakDb = if (outPeak > 0f) (20f * log10(outPeak)).coerceAtLeast(-60f) else -60f
+        gainReductionDb = if (minGain in 0.0001f..1f) {
+            (20f * log10(minGain)).coerceAtMost(0f)
         } else 0f
         return input
     }
 
-    override fun onFormatChanged() {
-        currentGain = 1f
+    private fun resetState() {
+        resetEnvelope()
+        delayBuf.fill(0f)
+        delayPos = 0
         outputPeakDb = -60f
         gainReductionDb = 0f
-        lookaheadPos = 0
-        lookaheadFilled = false
+    }
+
+    override fun onFormatChanged() {
+        delayChannels = 0
+        delayFrames = 0
+        delayBuf = FloatArray(0)
+        delayPos = 0
+        resetEnvelope()
+        outputPeakDb = -60f
+        gainReductionDb = 0f
     }
 
     override fun onFlush() {
-        currentGain = 1f
-        outputPeakDb = -60f
-        gainReductionDb = 0f
-        lookaheadPos = 0
-        lookaheadFilled = false
+        resetState()
     }
 
     companion object {
-        // A -0.18 dB ceiling protects against overs while preserving more
-        // transient headroom than the old 0.90 ceiling (~-0.9 dB).
+        // -0.18 dB ceiling protects against overs.
         const val DEFAULT_THRESHOLD = 0.98f
-        private const val RELEASE_MS = 120f
-        /** Lookahead in frames (~5 ms at 44.1 kHz). */
-        private const val LOOKAHEAD_FRAMES = 220
+        private const val ATTACK_MS = 0.5f
+        private const val RELEASE_MS = 150f
+        private const val LOOKAHEAD_MS = 2f
     }
 }
