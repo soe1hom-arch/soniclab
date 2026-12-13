@@ -20,10 +20,18 @@ class SpatialAudioProcessor : PcmAudioProcessor() {
         set(value) {
             field = value
             if (value != MODE_CUSTOM) {
-                spatial3d = value == MODE_3D || value == MODE_3D_8D || value == MODE_SURROUND
-                spatial8d = value == MODE_8D || value == MODE_3D_8D || value == MODE_HRTF_8D
+                spatial3d = value == MODE_3D |
+
+| value == MODE_3D_8D |
+| value == MODE_SURROUND
+                spatial8d = value == MODE_8D |
+
+| value == MODE_3D_8D |
+| value == MODE_HRTF_8D
                 surround = value == MODE_SURROUND
-                hrtf = value == MODE_HRTF || value == MODE_HRTF_8D
+                hrtf = value == MODE_HRTF |
+
+| value == MODE_HRTF_8D
             }
         }
 
@@ -41,7 +49,7 @@ class SpatialAudioProcessor : PcmAudioProcessor() {
     @Volatile
     var hrtf: Boolean = false
 
-    // 0 = tepat di depan.
+    // 0 = tepat di depan (+ = kiri, - = kanan sesuai konvensi SOFA).
     @Volatile
     var hrtfAzimuth: Float = 0f
 
@@ -65,9 +73,15 @@ class SpatialAudioProcessor : PcmAudioProcessor() {
     private var lpL = 0f
     private var lpR = 0f
 
+    private val hrtfLock = Any()
+
     @Volatile
     private var hrtfEngine: HrtfSpatialEngine? = null
+
+    @Volatile
     private var hrtfReady = false
+
+    @Volatile
     private var hrtfInitAttempted = false
 
     @Volatile
@@ -78,14 +92,18 @@ class SpatialAudioProcessor : PcmAudioProcessor() {
 
     /** Supplies the packaged SOFA asset from the application AssetManager. */
     fun setSofaData(data: ByteArray?) {
-        hrtfEngine?.release()
-        hrtfEngine = null
-        hrtfReady = false
-        hrtfInitAttempted = false
-        sofaData = data
+        synchronized(hrtfLock) {
+            sofaData = data
+            hrtfEngine?.release()
+            hrtfEngine = null
+            hrtfReady = false
+            hrtfInitAttempted = false
+        }
         Log.i(
             "SonicLabHRTF",
-            "SOFA asset ${if (data == null || data.isEmpty()) "unavailable" else "provided (${data.size} bytes)"}"
+            "SOFA asset ${if (data == null |
+
+| data.isEmpty()) "unavailable" else "provided (${data.size} bytes)"}"
         )
     }
 
@@ -102,7 +120,12 @@ class SpatialAudioProcessor : PcmAudioProcessor() {
     }
 
     override fun isEffectActive(): Boolean {
-        return hrtf || spatial3d || spatial8d || surround || inputChannels == 1
+        return hrtf |
+
+| spatial3d |
+| spatial8d |
+| surround |
+| inputChannels == 1
     }
 
     override fun processSamples(input: FloatArray, frames: Int): FloatArray {
@@ -126,7 +149,11 @@ class SpatialAudioProcessor : PcmAudioProcessor() {
             }
         }
 
-        if (hrtf || spatial3d || spatial8d || surround) {
+        if (hrtf |
+
+| spatial3d |
+| spatial8d |
+| surround) {
             val count = minOf(out.size, frames * outputChannels)
             for (i in 0 until count) {
                 out[i] = softClip(out[i] * SPATIAL_OUTPUT_GAIN)
@@ -154,11 +181,13 @@ class SpatialAudioProcessor : PcmAudioProcessor() {
 
     override fun onFormatChanged() {
         resetDsp()
-        hrtfEngine?.release()
-        hrtfEngine = null
-        hrtfReady = false
-        hrtfInitAttempted = false
-        if (hrtf) initHrtf()
+        synchronized(hrtfLock) {
+            hrtfEngine?.release()
+            hrtfEngine = null
+            hrtfReady = false
+            hrtfInitAttempted = false
+            if (hrtf) initHrtfLocked()
+        }
     }
 
     override fun onFlush() {
@@ -166,17 +195,23 @@ class SpatialAudioProcessor : PcmAudioProcessor() {
     }
 
     override fun onReset() {
-        hrtfEngine?.release()
-        hrtfEngine = null
-        hrtfReady = false
-        hrtfInitAttempted = false
+        synchronized(hrtfLock) {
+            hrtfEngine?.release()
+            hrtfEngine = null
+            hrtfReady = false
+            hrtfInitAttempted = false
+        }
     }
 
-    private fun initHrtf() {
-        if (hrtfReady || hrtfInitAttempted) return
+    private fun initHrtfLocked() {
+        if (hrtfReady |
+
+| hrtfInitAttempted) return
         hrtfInitAttempted = true
         val data = sofaData
-        if (data == null || data.isEmpty()) {
+        if (data == null |
+
+| data.isEmpty()) {
             Log.e("SonicLabHRTF", "SOFA_NOT_AVAILABLE: packaged asset bytes were not supplied")
             return
         }
@@ -227,9 +262,11 @@ class SpatialAudioProcessor : PcmAudioProcessor() {
         out: FloatArray,
         frames: Int
     ) {
-        if (!hrtfReady && !hrtfInitAttempted) initHrtf()
+        val engine = synchronized(hrtfLock) {
+            if (!hrtfReady && !hrtfInitAttempted) initHrtfLocked()
+            hrtfEngine
+        }
 
-        val engine = hrtfEngine
         if (engine == null) {
             passThrough(input, out, 0, frames)
             return
@@ -250,8 +287,10 @@ class SpatialAudioProcessor : PcmAudioProcessor() {
                 }
             }
 
+            // Negasikan agar arah putaran searah jarum jam (Depan -> Kanan -> Belakang -> Kiri),
+            // sesuai konvensi libmysofa (+ = kiri, - = kanan).
             val azimuth = if (spatial8d) {
-                ((phase / (2.0 * PI)) * 360.0).toFloat()
+                -((phase / (2.0 * PI)) * 360.0).toFloat()
             } else {
                 hrtfAzimuth
             }
@@ -266,11 +305,15 @@ class SpatialAudioProcessor : PcmAudioProcessor() {
             )
 
             if (!ok) {
-                Log.e("SonicLabHRTF", "HRTF_PROCESSING_FAILED; falling back")
-                engine.release()
-                hrtfEngine = null
-                hrtfReady = false
-                hrtfInitAttempted = true
+                synchronized(hrtfLock) {
+                    if (hrtfEngine === engine) {
+                        Log.e("SonicLabHRTF", "HRTF_PROCESSING_FAILED; falling back")
+                        engine.release()
+                        hrtfEngine = null
+                        hrtfReady = false
+                        hrtfInitAttempted = true
+                    }
+                }
                 passThrough(input, out, start, frames)
                 return
             }
@@ -486,7 +529,9 @@ class SpatialAudioProcessor : PcmAudioProcessor() {
     }
 
     private fun advanceDelayPosition() {
-        if (delayBufferL.isEmpty() || delayBufferR.isEmpty()) {
+        if (delayBufferL.isEmpty() |
+
+| delayBufferR.isEmpty()) {
             return
         }
 
@@ -545,7 +590,7 @@ class SpatialAudioProcessor : PcmAudioProcessor() {
         const val DEFAULT_ROTATION_SECONDS = 8f
         const val DEFAULT_PAN_DEPTH = 0.95f
 
-        private const val CHUNK_FRAMES = 512
+        private const val CHUNK_FRAMES = 256
 
         private const val WIDTH_MAX = 1.8f
         private const val PRESENCE_GUARD = 0.35f
