@@ -24,7 +24,6 @@ constexpr float kPi = 3.14159265358979323846f;
 constexpr float kTwoPi = 6.28318530717958647692f;
 
 constexpr int kDelayBufferSize = 8192;
-constexpr int kSubBlockFrames = 128;
 
 // Normalisasi energi total (L2 norm) agar kenyaringan konsisten untuk berbagai filterLength.
 constexpr float kTargetIrGain = 0.85f;
@@ -46,16 +45,7 @@ constexpr float kAllpassFeedback = 0.50f;
 
 constexpr float kMaxDelaySeconds = 0.010f;
 constexpr float kAngleChangeThreshold = 0.15f;
-
-// Sekitar 9 detik per putaran penuh, mendekati 8D YouTube.
-constexpr float kOrbitRateHz = 0.11f;
-
-constexpr float kElevationDepthDegrees = 15.0f;
-constexpr float kElevationPeriodSeconds = 9.0f;
-
 constexpr float kBaseDistanceMeters = 1.00f;
-constexpr float kDistanceDepthMeters = 0.15f;
-constexpr float kDistancePeriodSeconds = 12.0f;
 
 // Bass di bawah 120 Hz tetap mono dan di tengah.
 constexpr float kBassSplitFrequency = 120.0f;
@@ -119,8 +109,6 @@ struct BinauralEngine {
     float delaySmoothing = 0.004f;
     float bassState = 0.0f;
 
-    double orbitTime = 0.0;
-
     SimpleReverb reverb;
 
     ~BinauralEngine() {
@@ -181,14 +169,18 @@ void normalizeIrPair(
         energy += l * l + r * r;
     }
 
-    if (length == 0 || energy <= 0.0) {
+    if (length == 0 |
+
+| energy <= 0.0) {
         return;
     }
 
     // Rata-rata energi per kanal (menjaga ILD antara L dan R tetap utuh).
     const double l2Norm = std::sqrt(energy * 0.5);
 
-    if (!std::isfinite(l2Norm) || l2Norm <= 0.0) {
+    if (!std::isfinite(l2Norm) |
+
+| l2Norm <= 0.0) {
         return;
     }
 
@@ -208,7 +200,9 @@ bool updateFilter(
     float elevationDegrees,
     float distanceMeters
 ) {
-    if (engine.sofa == nullptr || engine.filterLength <= 0) {
+    if (engine.sofa == nullptr |
+
+| engine.filterLength <= 0) {
         return false;
     }
 
@@ -620,7 +614,9 @@ Java_com_soniclab_player_HrtfSpatialEngine_00024Companion_nativeCreate(
         &error
     );
 
-    if (sofa == nullptr || filterLength <= 0) {
+    if (sofa == nullptr |
+
+| filterLength <= 0) {
         LOGE(
             "SOFA load failed: error=%d filterLength=%d bytes=%d",
             error,
@@ -730,7 +726,9 @@ Java_com_soniclab_player_HrtfSpatialEngine_00024Companion_nativeProcess(
     jfloat *inputData = env->GetFloatArrayElements(input, nullptr);
     jfloat *outputData = env->GetFloatArrayElements(output, nullptr);
 
-    if (inputData == nullptr || outputData == nullptr) {
+    if (inputData == nullptr |
+
+| outputData == nullptr) {
         if (inputData != nullptr) {
             env->ReleaseFloatArrayElements(
                 input,
@@ -756,78 +754,44 @@ Java_com_soniclab_player_HrtfSpatialEngine_00024Companion_nativeProcess(
         ? std::clamp(reverbWet, 0.0f, 0.45f)
         : 0.25f;
 
-    const double dtPerSample = 1.0 / static_cast<double>(engine->sampleRate);
-    const float azimuthDeltaPerSample =
-        kOrbitRateHz * 360.0f * static_cast<float>(dtPerSample);
-
-    int processed = 0;
-
-    while (processed < frames) {
-        const int chunk = std::min(kSubBlockFrames, frames - processed);
-
-        const double blockTime = engine->orbitTime;
-        const float orbitAzimuth = safeAzimuth +
-            static_cast<float>(blockTime * static_cast<double>(kOrbitRateHz) * 360.0);
-
-        const float elevationPhase = static_cast<float>(
-            blockTime * static_cast<double>(kTwoPi) /
-            static_cast<double>(kElevationPeriodSeconds)
+    if (!updateFilter(
+            *engine,
+            safeAzimuth,
+            safeElevation,
+            kBaseDistanceMeters
+        )) {
+        env->ReleaseFloatArrayElements(
+            input,
+            inputData,
+            JNI_ABORT
         );
-        const float orbitElevation = safeElevation +
-            kElevationDepthDegrees * std::sin(elevationPhase);
-
-        const float distancePhase = static_cast<float>(
-            blockTime * static_cast<double>(kTwoPi) /
-            static_cast<double>(kDistancePeriodSeconds)
+        env->ReleaseFloatArrayElements(
+            output,
+            outputData,
+            JNI_ABORT
         );
-        const float orbitDistance = kBaseDistanceMeters +
-            kDistanceDepthMeters * std::sin(distancePhase);
 
-        if (!updateFilter(
-                *engine,
-                orbitAzimuth,
-                orbitElevation,
-                orbitDistance
-            )) {
-            env->ReleaseFloatArrayElements(
-                input,
-                inputData,
-                JNI_ABORT
-            );
-            env->ReleaseFloatArrayElements(
-                output,
-                outputData,
-                JNI_ABORT
-            );
+        LOGE("HRTF filter lookup failed during processing");
+        return JNI_FALSE;
+    }
 
-            LOGE("HRTF filter lookup failed during processing");
-            return JNI_FALSE;
-        }
+    const float azimuthRadians = safeAzimuth * (kPi / 180.0f);
 
-        float sampleAzimuth = orbitAzimuth;
+    for (int frame = 0; frame < frames; ++frame) {
+        float left = 0.0f;
+        float right = 0.0f;
 
-        for (int i = 0; i < chunk; ++i) {
-            const int frameIndex = processed + i;
-            float left = 0.0f;
-            float right = 0.0f;
+        processOne(
+            *engine,
+            inputData[frame],
+            reverbAmount,
+            azimuthRadians,
+            left,
+            right
+        );
 
-            processOne(
-                *engine,
-                inputData[frameIndex],
-                reverbAmount,
-                sampleAzimuth * (kPi / 180.0f),
-                left,
-                right
-            );
-
-            outputData[frameIndex * 2] = left;
-            outputData[frameIndex * 2 + 1] = right;
-
-            sampleAzimuth += azimuthDeltaPerSample;
-        }
-
-        engine->orbitTime += static_cast<double>(chunk) * dtPerSample;
-        processed += chunk;
+        outputData[frame * 2] = left;
+        outputData[frame * 2 + 1] = right;
     }
 
     env->ReleaseFloatArrayElements(
