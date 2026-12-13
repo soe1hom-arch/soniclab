@@ -1,6 +1,10 @@
-cmake_minimum_required(VERSION 3.22.1)
+cm[span_5](start_span)[span_5](end_span)ake_minimum_required(VERSION 3.22.1)
 
 project("soniclab_hrtf" LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
 
 include(FetchContent)
 
@@ -29,10 +33,13 @@ add_library(
     hrtf_engine.cpp
 )
 
+target_compile_features(soniclab_hrtf PRIVATE cxx_std_17)
+
 target_include_directories(
     soniclab_hrtf
     PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
+    ${libmysofa_SOURCE_DIR}/src/hrtf
     ${libmysofa_BINARY_DIR}/src
 )
 
