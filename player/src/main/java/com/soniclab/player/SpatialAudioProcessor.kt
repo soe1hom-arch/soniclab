@@ -20,18 +20,15 @@ class SpatialAudioProcessor : PcmAudioProcessor() {
         set(value) {
             field = value
             if (value != MODE_CUSTOM) {
-                spatial3d = value == MODE_3D |
-
-| value == MODE_3D_8D |
-| value == MODE_SURROUND
-                spatial8d = value == MODE_8D |
-
-| value == MODE_3D_8D |
-| value == MODE_HRTF_8D
+                spatial3d = value == MODE_3D ||
+                    value == MODE_3D_8D ||
+                    value == MODE_SURROUND
+                spatial8d = value == MODE_8D ||
+                    value == MODE_3D_8D ||
+                    value == MODE_HRTF_8D
                 surround = value == MODE_SURROUND
-                hrtf = value == MODE_HRTF |
-
-| value == MODE_HRTF_8D
+                hrtf = value == MODE_HRTF ||
+                    value == MODE_HRTF_8D
             }
         }
 
@@ -101,9 +98,7 @@ class SpatialAudioProcessor : PcmAudioProcessor() {
         }
         Log.i(
             "SonicLabHRTF",
-            "SOFA asset ${if (data == null |
-
-| data.isEmpty()) "unavailable" else "provided (${data.size} bytes)"}"
+            "SOFA asset ${if (data == null || data.isEmpty()) "unavailable" else "provided (${data.size} bytes)"}"
         )
     }
 
@@ -120,12 +115,11 @@ class SpatialAudioProcessor : PcmAudioProcessor() {
     }
 
     override fun isEffectActive(): Boolean {
-        return hrtf |
-
-| spatial3d |
-| spatial8d |
-| surround |
-| inputChannels == 1
+        return hrtf ||
+            spatial3d ||
+            spatial8d ||
+            surround ||
+            inputChannels == 1
     }
 
     override fun processSamples(input: FloatArray, frames: Int): FloatArray {
@@ -149,11 +143,11 @@ class SpatialAudioProcessor : PcmAudioProcessor() {
             }
         }
 
-        if (hrtf |
-
-| spatial3d |
-| spatial8d |
-| surround) {
+        if (hrtf ||
+            spatial3d ||
+            spatial8d ||
+            surround
+        ) {
             val count = minOf(out.size, frames * outputChannels)
             for (i in 0 until count) {
                 out[i] = softClip(out[i] * SPATIAL_OUTPUT_GAIN)
@@ -204,14 +198,10 @@ class SpatialAudioProcessor : PcmAudioProcessor() {
     }
 
     private fun initHrtfLocked() {
-        if (hrtfReady |
-
-| hrtfInitAttempted) return
+        if (hrtfReady || hrtfInitAttempted) return
         hrtfInitAttempted = true
         val data = sofaData
-        if (data == null |
-
-| data.isEmpty()) {
+        if (data == null || data.isEmpty()) {
             Log.e("SonicLabHRTF", "SOFA_NOT_AVAILABLE: packaged asset bytes were not supplied")
             return
         }
@@ -529,9 +519,7 @@ class SpatialAudioProcessor : PcmAudioProcessor() {
     }
 
     private fun advanceDelayPosition() {
-        if (delayBufferL.isEmpty() |
-
-| delayBufferR.isEmpty()) {
+        if (delayBufferL.isEmpty() || delayBufferR.isEmpty()) {
             return
         }
 
