@@ -16,7 +16,13 @@ class HrtfSpatialEngine private constructor(
         reverbWet: Float
     ): Boolean {
         val currentHandle = handle
-        if (currentHandle == 0L) return false
+        if (currentHandle == 0L ||
+            frames <= 0 ||
+            input.size < frames ||
+            output.size < frames * 2
+        ) {
+            return false
+        }
         return nativeProcess(
             currentHandle, input, output, frames,
             azimuthDegrees, elevationDegrees, reverbWet
@@ -54,7 +60,9 @@ class HrtfSpatialEngine private constructor(
         }
 
         fun create(sampleRate: Int, sofaData: ByteArray): HrtfSpatialEngine? {
-            if (sofaData.isEmpty() || !ensureLibraryLoaded()) return null
+            if (sampleRate !in 8000..192000 || sofaData.isEmpty() || !ensureLibraryLoaded()) {
+                return null
+            }
             return try {
                 val handle = nativeCreate(sampleRate, sofaData)
                 if (handle != 0L) HrtfSpatialEngine(handle) else null
