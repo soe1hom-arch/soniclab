@@ -169,18 +169,14 @@ void normalizeIrPair(
         energy += l * l + r * r;
     }
 
-    if (length == 0 |
-
-| energy <= 0.0) {
+    if (length == 0 || energy <= 0.0) {
         return;
     }
 
     // Rata-rata energi per kanal (menjaga ILD antara L dan R tetap utuh).
     const double l2Norm = std::sqrt(energy * 0.5);
 
-    if (!std::isfinite(l2Norm) |
-
-| l2Norm <= 0.0) {
+    if (!std::isfinite(l2Norm) || l2Norm <= 0.0) {
         return;
     }
 
@@ -200,9 +196,7 @@ bool updateFilter(
     float elevationDegrees,
     float distanceMeters
 ) {
-    if (engine.sofa == nullptr |
-
-| engine.filterLength <= 0) {
+    if (engine.sofa == nullptr || engine.filterLength <= 0) {
         return false;
     }
 
@@ -614,9 +608,7 @@ Java_com_soniclab_player_HrtfSpatialEngine_00024Companion_nativeCreate(
         &error
     );
 
-    if (sofa == nullptr |
-
-| filterLength <= 0) {
+    if (sofa == nullptr || filterLength <= 0) {
         LOGE(
             "SOFA load failed: error=%d filterLength=%d bytes=%d",
             error,
@@ -726,9 +718,7 @@ Java_com_soniclab_player_HrtfSpatialEngine_00024Companion_nativeProcess(
     jfloat *inputData = env->GetFloatArrayElements(input, nullptr);
     jfloat *outputData = env->GetFloatArrayElements(output, nullptr);
 
-    if (inputData == nullptr |
-
-| outputData == nullptr) {
+    if (inputData == nullptr || outputData == nullptr) {
         if (inputData != nullptr) {
             env->ReleaseFloatArrayElements(
                 input,
