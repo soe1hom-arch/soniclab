@@ -1,4 +1,4 @@
-cm[span_5](start_span)[span_5](end_span)ake_minimum_required(VERSION 3.22.1)
+cmake_minimum_required(VERSION 3.22.1)
 
 project("soniclab_hrtf" LANGUAGES C CXX)
 
