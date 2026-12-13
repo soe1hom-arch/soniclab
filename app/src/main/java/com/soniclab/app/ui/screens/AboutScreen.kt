@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -45,6 +46,7 @@ import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -53,7 +55,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -64,9 +71,12 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.soniclab.app.BuildConfig
 import com.soniclab.app.R
 import com.soniclab.app.ui.theme.CyanAccent
@@ -75,12 +85,80 @@ private const val REPOSITORY_URL = "https://github.com/soe1hom-arch/soniclab"
 private const val DEVELOPER_URL = "https://github.com/soe1hom-arch"
 private const val DONATE_URL = "https://github.com/soe1hom-arch/soniclab/blob/main/DONATE.md"
 private const val ISSUES_URL = "https://github.com/soe1hom-arch/soniclab/issues"
+private const val LICENSE_URL = "https://github.com/soe1hom-arch/soniclab/blob/main/LICENSE"
 
 private val AboutViolet = Color(0xFF8E7CFF)
+
+private const val APACHE_2_SUMMARY = """Apache License, Version 2.0
+Copyright 2026 soe1hom-arch
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+Ringkasan utama Apache-2.0:
+- Diizinkan menggunakan, memodifikasi, dan mendistribusikan kode sumber maupun hasil kompilasi (termasuk untuk keperluan komersial).
+- Sertakan salinan lisensi Apache-2.0 serta pemberitahuan hak cipta/atribusi pada distribusi atau karya turunan.
+- Perubahan pada file yang dimodifikasi perlu ditandai secara jelas.
+- Disediakan apa adanya ("AS IS") tanpa jaminan atau garansi."""
 
 @Composable
 fun AboutScreen(onBack: () -> Unit, onOpenLicenses: () -> Unit = {}) {
     val context = LocalContext.current
+    var showAppLicenseDialog by remember { mutableStateOf(false) }
+
+    if (showAppLicenseDialog) {
+        AlertDialog(
+            onDismissRequest = { showAppLicenseDialog = false },
+            title = {
+                Text(
+                    "Lisensi Aplikasi (Apache-2.0)",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+            },
+            text = {
+                Text(
+                    text = APACHE_2_SUMMARY,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Light,
+                        fontStyle = FontStyle.Italic,
+                        fontSize = 11.5.sp,
+                        lineHeight = 17.sp
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 380.dp)
+                        .verticalScroll(rememberScrollState())
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showAppLicenseDialog = false
+                        openUrl(context, LICENSE_URL)
+                    }
+                ) {
+                    Text("Buka di GitHub")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAppLicenseDialog = false }) {
+                    Text("Tutup")
+                }
+            }
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -131,7 +209,8 @@ fun AboutScreen(onBack: () -> Unit, onOpenLicenses: () -> Unit = {}) {
             AboutRow(
                 Icons.Rounded.Description,
                 "Lisensi aplikasi",
-                "Apache License 2.0 — kode sumber terbuka"
+                "Apache License 2.0 — kode sumber terbuka",
+                onClick = { showAppLicenseDialog = true }
             )
             AboutRow(
                 Icons.Rounded.Copyright,
