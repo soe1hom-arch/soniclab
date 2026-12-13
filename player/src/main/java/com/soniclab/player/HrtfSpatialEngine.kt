@@ -60,10 +60,10 @@ class HrtfSpatialEngine private constructor(
         }
 
         fun create(sampleRate: Int, sofaData: ByteArray): HrtfSpatialEngine? {
-            if (sampleRate !in 8000..192000 |
-
-| sofaData.isEmpty() |
-| !ensureLibraryLoaded()) {
+            if (sampleRate !in 8000..192000 ||
+                sofaData.isEmpty() ||
+                !ensureLibraryLoaded()
+            ) {
                 return null
             }
             return try {
