@@ -1,27 +1,25 @@
-# Changelog
+# Added
 
-Notable changes to SonicLab are recorded here. Dates refer to the project changes, not necessarily to published app releases.
-
-## Unreleased
-
-### Added
-
-- Added a prominent Donate CTA badge to the README linking to the donation guide.
-- Added a native binaural/HRTF-style spatial audio engine for the 8D effect.
-- Added `HrtfSpatialEngine` Kotlin/JNI bridge for native audio processing.
-- Added native binaural processing with interaural time difference, interaural level difference, crossfeed, and a light room tail.
-- Enabled native binaural HRTF processing for the 8D playback path.
+- Added a native binaural/HRTF spatial audio engine (`HrtfSpatialEngine` Kotlin/JNI bridge and native C++ processing) for the 8D playback path.
+- Added SOFA/HRTF dataset support using `libmysofa` and the bundled `SONICOM Acoustic HRTFs 48k` dataset (`P0014_FreeFieldCompMinPhase_NoITD_48kHz.sofa`).
 - Added diagnostic logging under the `SonicLabHRTF` tag so HRTF initialization and processing can be verified in Logcat/Log Fox.
+- Added an in-app Apache License 2.0 dialog in `AboutScreen` and styled the third-party license viewer (`LicensesScreen`) in Monospace Light Italic.
+- Added bundled third-party notices (`third_party_notices.txt`) and upstream license files (`libmysofa-license.txt`, `sonicom-hrtf-dataset-license.txt`, `llvm-libc++-license.txt`) to app assets.
+
+### Changed
+
+- Standardized `README.md`, `THIRD_PARTY_NOTICES.md`, and in-app license assets to reflect active HRTF/SOFA rendering, Direct Output behavior, and current project dependencies.
 
 ### Fixed
 
+- Fixed malformed `||` syntax errors in `hrtf_engine.cpp` so native builds compile cleanly.
 - Made the `FakeAudioSink` test double extensible so the frame-alignment regression test can override `handleBuffer`.
 - Fixed unit-test failures caused by Android `Log` calls in the spatial audio processor.
 - Fixed native HRTF engine loading so unit tests fall back safely instead of failing with `UnsatisfiedLinkError`.
 - Fixed JNI `nativeProcess` signature to correctly expose the JNI environment.
+- Fixed asset path resolution in `LicensesScreen` so bundled third-party notices and license files load reliably.
 
 ### Notes
 
-- Android CI run #68 succeeded after the test fix. It built the debug APK; this is not a signed release APK.
-- No signed release APK is published by this change.
-- The current native engine provides a binaural 8D-style rendering path; SOFA/HRTF dataset-based convolution can be added as a later enhancement.
+- CI builds produce debug APKs for evaluation and are not signed public releases.
+- Audio behavior, spatial/HRTF rendering, and Direct Output support can vary by Android version, device hardware, and source audio files.
