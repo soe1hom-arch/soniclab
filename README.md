@@ -60,7 +60,7 @@ Optional focused checks:
 ./gradlew :app:lintDebug
 ```
 
-The Android Build workflow runs tests and builds a debug APK for pushes to `main` and pull requests. Successful workflow runs may provide a downloadable debug artifact in [GitHub Actions](https://github.com/soe1hom-arch/soniclab/actions). Debug artifacts are for evaluation and are not signed public releases.
+The Android Build workflow runs tests and builds a debug APK for pushes to `main` and pull requests. Successful workflow runs may provide a downloadable debug artifact in [GitHub Actions](https://github.com/soe1hom-arch/soniclab/actions). Debug artifacts, are for evaluation and are not signed public releases.
 
 ## Project structure
 
@@ -83,4 +83,4 @@ The project implements audio techniques based on published standards and literat
 
 ## Contributing
 
-Bug reports, suggestions, and code contributions are welcome. Please open an issue to discuss substantial changes before submitting a pull request. By submitting a contribution, you agree that it may be distributed under this project's Apache-2.0 license.
+Bug reports, suggestions, and code contributions are welcome. Please open an [issue](https://github.com/soe1hom-arch/soniclab/issues) to discuss substantial changes before submitting a [pull request](https://github.com/soe1hom-arch/soniclab/pulls). By submitting a contribution, you agree that it may be distributed under this project's [license](LICENSE).
