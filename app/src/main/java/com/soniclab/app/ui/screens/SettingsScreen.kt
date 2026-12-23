@@ -80,6 +80,7 @@ fun SettingsScreen(container: AppContainer, onOpenAbout: () -> Unit, onOpenEqual
     val directOutput by vm.directOutputEnabled.collectAsStateWithLifecycle(initialValue = false)
     val hiRes by vm.hiResOutputEnabled.collectAsStateWithLifecycle(initialValue = false)
     val headroom by vm.headroomDb.collectAsStateWithLifecycle(initialValue = -1.5f)
+    val headroomEnabled by vm.headroomEnabled.collectAsStateWithLifecycle(initialValue = true)
 
     Column(
         modifier = Modifier
@@ -181,19 +182,28 @@ fun SettingsScreen(container: AppContainer, onOpenAbout: () -> Unit, onOpenEqual
                 Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                     Text("Headroom", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "Ruang aman sebelum efek; kurangi level agar tidak pecah. Juga tersedia di layar Equalizer.",
+                        "Menurunkan level sebelum EQ. Kompensasi Loudness di Equalizer dapat menaikkannya kembali. Tidak berlaku di Mode Langsung.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 ValuePill(
-                    if (headroom <= -0.05f) String.format(Locale.US, "%.1f dB", headroom) else "0 dB"
+                    if (!headroomEnabled) "Nonaktif"
+                    else if (headroom <= -0.05f) String.format(Locale.US, "%.1f dB", headroom) else "0 dB"
                 )
             }
+            ToggleRow(
+                icon = Icons.Rounded.Speed,
+                title = "Aktifkan Headroom",
+                subtitle = "Nilai slider disimpan saat dinonaktifkan.",
+                checked = headroomEnabled,
+                onCheckedChange = vm::setHeadroomEnabled
+            )
             Slider(
                 value = headroom,
                 onValueChange = vm::setHeadroom,
                 valueRange = -3f..0f,
+                enabled = headroomEnabled,
                 colors = accentSliderColors()
             )
         }

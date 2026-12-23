@@ -37,6 +37,7 @@ class EqualizerViewModel(private val container: AppContainer) : ViewModel() {
     val bassStrength = container.audioEffects.bassStrength
     val presets: List<Preset> = Preset.presets
     val headroomDb = container.settingsRepository.headroomDb
+    val headroomEnabled = container.settingsRepository.headroomEnabled
     val effectsEnabled = container.settingsRepository.effectsEnabled
     val loudnessMatchEnabled = container.settingsRepository.loudnessMatchEnabled
     val userPresets = container.settingsRepository.userPresets
@@ -78,6 +79,11 @@ class EqualizerViewModel(private val container: AppContainer) : ViewModel() {
         val db = value.coerceIn(-3f, 0f)
         AudioHeadroomBridge.headroomDb = db
         container.appScope.launch { container.settingsRepository.setHeadroomDb(db) }
+    }
+
+    fun setHeadroomEnabled(enabled: Boolean) {
+        AudioHeadroomBridge.enabled = enabled
+        container.appScope.launch { container.settingsRepository.setHeadroomEnabled(enabled) }
     }
 
     var balance by mutableFloatStateOf(AudioBalanceBridge.balance)

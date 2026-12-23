@@ -237,8 +237,8 @@ bool updateFilter(
 
     mysofa_s2c(position);
 
-    float delayLSeconds = 0.0f;
-    float delayRSeconds = 0.0f;
+    float delayLSamples = 0.0f;
+    float delayRSamples = 0.0f;
 
     mysofa_getfilter_float(
         engine.sofa,
@@ -247,12 +247,12 @@ bool updateFilter(
         position[2],
         engine.targetLeft.data(),
         engine.targetRight.data(),
-        &delayLSeconds,
-        &delayRSeconds
+        &delayLSamples,
+        &delayRSamples
     );
 
-    if (!std::isfinite(delayLSeconds) ||
-        !std::isfinite(delayRSeconds)) {
+    if (!std::isfinite(delayLSamples) ||
+        !std::isfinite(delayRSamples)) {
         return false;
     }
 
@@ -268,17 +268,11 @@ bool updateFilter(
     const float maxDelaySamples =
         kMaxDelaySeconds * static_cast<float>(engine.sampleRate);
 
-    engine.targetDelayLeftSamples = std::clamp(
-        delayLSeconds * static_cast<float>(engine.sampleRate),
-        0.0f,
-        maxDelaySamples
-    );
+    // The bundled SOFA Data.Delay values are in samples; libmysofa
+    // resamples those values along with the impulse responses.
+    engine.targetDelayLeftSamples = std::clamp(delayLSamples, 0.0f, maxDelaySamples);
 
-    engine.targetDelayRightSamples = std::clamp(
-        delayRSeconds * static_cast<float>(engine.sampleRate),
-        0.0f,
-        maxDelaySamples
-    );
+    engine.targetDelayRightSamples = std::clamp(delayRSamples, 0.0f, maxDelaySamples);
 
     engine.lastAzimuth = azimuth;
     engine.lastElevation = elevation;

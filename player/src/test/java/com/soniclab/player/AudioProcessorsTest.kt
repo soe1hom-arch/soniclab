@@ -55,7 +55,132 @@ class AudioProcessorsTest {
         return out
     }
 
+    private class FakeHrtfRenderer(var fails: Boolean = false, val failAfter: Int = Int.MAX_VALUE) : HrtfRenderer {
+        val angles = mutableListOf<Float>()
+        var released = false
+
+        override fun process(
+            input: FloatArray,
+            output: FloatArray,
+            frames: Int,
+            azimuthDegrees: Float,
+            elevationDegrees: Float,
+            reverbWet: Float
+        ): Boolean {
+            angles.add(azimuthDegrees)
+            if (fails || angles.size > failAfter) return false
+            for (i in 0 until frames) {
+                output[2 * i] = input[i] * if (azimuthDegrees > 0f) 1f else 0.5f
+                output[2 * i + 1] = input[i] * if (azimuthDegrees > 0f) 0.5f else 1f
+            }
+            return true
+        }
+
+        override fun release() {
+            released = true
+        }
+    }
+
     // --- SpatialAudioProcessor ---
+
+    @Test
+    fun spatial_hrtf8d_rendersStereoAsTwoRotatingSources() {
+        val engines = mutableListOf<FakeHrtfRenderer>()
+        val p = SpatialAudioProcessor { _, _ ->
+            FakeHrtfRenderer().also { engines.add(it) }
+        }
+        p.setSofaData(byteArrayOf(1))
+        p.mode = SpatialAudioProcessor.MODE_HRTF_8D
+        p.configure(stereoFloat)
+        p.queueInput(floats(*FloatArray(600) { if (it % 2 == 0) 0.4f else -0.4f }))
+        val out = readFloats(p.getOutput())
+
+        assertEquals(2, engines.size)
+        assertEquals(2, engines[0].angles.size)
+        assertEquals(2, engines[1].angles.size)
+        assertEquals(30f, engines[0].angles[0], 1e-5f)
+        assertEquals(-30f, engines[1].angles[0], 1e-5f)
+        assertTrue(engines[0].angles[1] < engines[0].angles[0])
+        assertEquals(60f, engines[0].angles[1] - engines[1].angles[1], 1e-5f)
+        assertEquals(0.082f, out[0], 1e-6f)
+        assertEquals(-0.082f, out[1], 1e-6f)
+        p.reset()
+        assertTrue(engines.all { it.released })
+    }
+
+    @Test
+    fun spatial_hrtf_monoUsesOneCenteredSource() {
+        val engines = mutableListOf<FakeHrtfRenderer>()
+        val p = SpatialAudioProcessor { _, _ ->
+            FakeHrtfRenderer().also { engines.add(it) }
+        }
+        p.setSofaData(byteArrayOf(1))
+        p.mode = SpatialAudioProcessor.MODE_HRTF
+        p.configure(AudioProcessor.AudioFormat(44100, 1, C.ENCODING_PCM_FLOAT))
+        p.queueInput(floats(0.4f))
+        val out = readFloats(p.getOutput())
+
+        assertEquals(1, engines.size)
+        assertEquals(0f, engines.single().angles.single(), 0f)
+        assertEquals(0.164f, out[0], 1e-6f)
+        assertEquals(0.328f, out[1], 1e-6f)
+        p.reset()
+    }
+
+    @Test
+    fun spatial_hrtf_failedSecondSourceReleasesBothAndFallsBack() {
+        val engines = mutableListOf<FakeHrtfRenderer>()
+        val p = SpatialAudioProcessor { _, _ ->
+            FakeHrtfRenderer(fails = engines.size == 1).also { engines.add(it) }
+        }
+        p.setSofaData(byteArrayOf(1))
+        p.mode = SpatialAudioProcessor.MODE_HRTF
+        p.configure(stereoFloat)
+        p.queueInput(floats(0.4f, -0.2f))
+        val out = readFloats(p.getOutput())
+
+        assertEquals(2, engines.size)
+        assertTrue(engines.all { it.released })
+        assertArrayEquals(floatArrayOf(0.328f, -0.164f), out, 1e-6f)
+    }
+
+    @Test
+    fun spatial_hrtf_failedSecondInitializationReleasesFirst() {
+        val first = FakeHrtfRenderer()
+        var attempts = 0
+        val p = SpatialAudioProcessor { _, _ ->
+            if (attempts++ == 0) first else null
+        }
+        p.setSofaData(byteArrayOf(1))
+        p.mode = SpatialAudioProcessor.MODE_HRTF
+        p.configure(stereoFloat)
+        p.queueInput(floats(0.4f, -0.2f))
+
+        assertEquals(2, attempts)
+        assertTrue(first.released)
+        assertTrue(first.angles.isEmpty())
+        assertArrayEquals(floatArrayOf(0.328f, -0.164f), readFloats(p.getOutput()), 1e-6f)
+    }
+
+    @Test
+    fun spatial_hrtf_failureAfterFirstChunkPreservesRemainingInput() {
+        val engines = mutableListOf<FakeHrtfRenderer>()
+        val p = SpatialAudioProcessor { _, _ ->
+            FakeHrtfRenderer(failAfter = if (engines.size == 1) 1 else Int.MAX_VALUE)
+                .also { engines.add(it) }
+        }
+        p.setSofaData(byteArrayOf(1))
+        p.mode = SpatialAudioProcessor.MODE_HRTF
+        p.configure(stereoFloat)
+        p.queueInput(floats(*FloatArray(600) { if (it % 2 == 0) 0.4f else -0.2f }))
+        val out = readFloats(p.getOutput())
+
+        assertTrue(engines.all { it.released })
+        assertEquals(0.123f, out[0], 1e-6f)
+        assertEquals(0f, out[1], 1e-6f)
+        assertEquals(0.328f, out[512], 1e-6f)
+        assertEquals(-0.164f, out[513], 1e-6f)
+    }
 
     @Test
     fun spatial_3D_upmixesMonoToStereo() {
@@ -111,6 +236,64 @@ class AudioProcessorsTest {
     }
 
     @Test
+    fun spatial_8D_preservesStereoSideInformation() {
+        val p = SpatialAudioProcessor().apply { mode = SpatialAudioProcessor.MODE_8D }
+        p.configure(stereoFloat)
+        val frames = 2048
+        val source = FloatArray(frames * 2) { i ->
+            val sample = (0.2 * sin(2.0 * PI * 1000.0 * (i / 2) / 44100.0)).toFloat()
+            if (i % 2 == 0) sample else -sample
+        }
+        p.queueInput(floats(*source))
+        val out = readFloats(p.getOutput())
+        val sourceEnergy = source.drop(512).sumOf { it.toDouble() * it }
+        val outputEnergy = out.drop(512).sumOf { it.toDouble() * it }
+        assertTrue("stereo side should remain audible", outputEnergy / sourceEnergy > 0.10)
+    }
+
+    @Test
+    fun spatial_8D_rotatesAcrossFullCycleWithoutSilence() {
+        val p = SpatialAudioProcessor().apply {
+            mode = SpatialAudioProcessor.MODE_8D
+            rotationSeconds = 8f
+            panDepth = 0.6f
+        }
+        p.configure(stereoFloat)
+        val rate = 44100
+        val window = rate / 5
+        var firstLeft = 0.0
+        var firstRight = 0.0
+        var secondLeft = 0.0
+        var secondRight = 0.0
+        for (start in 0 until rate * 8 step 1024) {
+            val frames = minOf(1024, rate * 8 - start)
+            val input = FloatArray(frames * 2) { i ->
+                (0.2 * sin(2.0 * PI * 1000.0 * (start + i / 2) / rate)).toFloat()
+            }
+            p.queueInput(floats(*input))
+            val out = readFloats(p.getOutput())
+            assertEquals(input.size, out.size)
+            for (frame in 0 until frames) {
+                val left = out[frame * 2]
+                val right = out[frame * 2 + 1]
+                assertTrue(left.isFinite() && right.isFinite())
+                val position = start + frame
+                if (position in (rate * 2 - window)..(rate * 2 + window)) {
+                    firstLeft += left * left
+                    firstRight += right * right
+                }
+                if (position in (rate * 6 - window)..(rate * 6 + window)) {
+                    secondLeft += left * left
+                    secondRight += right * right
+                }
+            }
+        }
+        assertTrue("rotation should move towards right", firstRight > firstLeft * 2)
+        assertTrue("rotation should move towards left", secondLeft > secondRight * 2)
+        assertTrue("both channels remain audible", firstLeft > 1.0 && secondRight > 1.0)
+    }
+
+    @Test
     fun spatial_off_passesThroughStereo() {
 
         val p = SpatialAudioProcessor()
@@ -155,6 +338,35 @@ class AudioProcessorsTest {
     }
 
     @Test
+    fun limiter_releasesAccordingToAudioTimeRegardlessOfBufferSize() {
+        val rate = 44100
+        val durationFrames = rate * 120 / 1000
+        val initialGain = LimiterAudioProcessor.DEFAULT_THRESHOLD / 2f
+        val expectedGain = 1f - (1f - initialGain) * kotlin.math.exp(-1f)
+
+        for (bufferFrames in listOf(64, 1024, 4096)) {
+            val p = LimiterAudioProcessor()
+            p.configure(stereoFloat)
+            p.queueInput(floats(2f, -1f))
+            val limited = readFloats(p.getOutput())
+            assertEquals(LimiterAudioProcessor.DEFAULT_THRESHOLD, limited[0], 1e-6f)
+            assertEquals(-limited[0] / 2f, limited[1], 1e-6f)
+
+            var remaining = durationFrames
+            var output = FloatArray(0)
+            while (remaining > 0) {
+                val count = minOf(bufferFrames, remaining)
+                val input = FloatArray(count * 2) { if (it % 2 == 0) 0.1f else -0.05f }
+                p.queueInput(floats(*input))
+                output = readFloats(p.getOutput())
+                remaining -= count
+            }
+            assertEquals(expectedGain, output[output.size - 2] / 0.1f, 0.001f)
+            assertEquals(-output[output.size - 2] / 2f, output.last(), 1e-6f)
+        }
+    }
+
+    @Test
     fun limiter_staysActiveForSafety() {
         val p = LimiterAudioProcessor()
         p.enabled = false
@@ -165,7 +377,7 @@ class AudioProcessorsTest {
     }
 
     @Test
-    fun spatial_3D_presenceGuardBoostsCenter() {
+    fun spatial_3D_preservesCenterAtMaximumWidth() {
         val p = SpatialAudioProcessor()
         p.mode = SpatialAudioProcessor.MODE_3D
         p.widthStrength = 1f
@@ -173,8 +385,47 @@ class AudioProcessorsTest {
         p.queueInput(floats(*FloatArray(8) { 0.5f }))
         val out = readFloats(p.getOutput())
         for (v in out) {
-            assertTrue("center must stay boosted above 0.5, got $v", abs(v) > 0.5f)
+            assertEquals(0.5f, v, 1e-6f)
         }
+    }
+
+    @Test
+    fun spatial_3D_zeroWidthPreservesStereo() {
+        val p = SpatialAudioProcessor().apply {
+            mode = SpatialAudioProcessor.MODE_3D
+            widthStrength = 0f
+        }
+        p.configure(stereoFloat)
+        val samples = floatArrayOf(0.6f, -0.2f, -0.4f, 0.7f)
+        p.queueInput(floats(*samples))
+        assertArrayEquals(samples, readFloats(p.getOutput()), 1e-6f)
+    }
+
+    @Test
+    fun spatial_3D_widensWithoutChangingMonoSum() {
+        val p = SpatialAudioProcessor().apply {
+            mode = SpatialAudioProcessor.MODE_3D
+            widthStrength = 1f
+        }
+        p.configure(stereoFloat)
+        p.queueInput(floats(0.6f, -0.2f))
+        val out = readFloats(p.getOutput())
+        assertEquals(0.8f, out[0], 1e-6f)
+        assertEquals(-0.4f, out[1], 1e-6f)
+        assertEquals(0.4f, out[0] + out[1], 1e-6f)
+    }
+
+    @Test
+    fun spatial_3D_overshootReachesLimiterIntact() {
+        val spatial = SpatialAudioProcessor().apply {
+            mode = SpatialAudioProcessor.MODE_3D
+            widthStrength = 1f
+        }
+        val pipeline = DspFramePipeline(listOf(spatial, LimiterAudioProcessor()))
+        pipeline.configure(stereoFloat)
+        val out = readFloats(pipeline.process(floats(0.95f, -0.35f), C.ENCODING_PCM_FLOAT))
+        assertEquals(LimiterAudioProcessor.DEFAULT_THRESHOLD, out[0], 1e-5f)
+        assertEquals(-0.675f / 1.275f, out[1] / out[0], 1e-5f)
     }
 
     @Test
@@ -249,6 +500,52 @@ class AudioProcessorsTest {
         val expected = 0.5f * 10f.pow(6f / 20f)
         assertEquals(expected, boosted[0], 1e-5f)
         assertEquals(-expected / 2f, boosted[1], 1e-5f)
+    }
+
+    @Test
+    fun gain_compensationWorksWithoutOtherGainAndCanBeDisabled() {
+        val p = GainAudioProcessor()
+        p.configure(stereoFloat)
+        p.effectCompensationDb = 1.5f
+        p.queueInput(floats(0.5f, -0.25f))
+        val boosted = readFloats(p.getOutput())
+        val expected = 0.5f * 10f.pow(1.5f / 20f)
+        assertEquals(expected, boosted[0], 1e-6f)
+        assertEquals(-expected / 2f, boosted[1], 1e-6f)
+
+        p.effectCompensationDb = 0f
+        p.queueInput(floats(0.5f, -0.25f))
+        assertArrayEquals(floatArrayOf(0.5f, -0.25f), readFloats(p.getOutput()), 0f)
+    }
+
+    @Test
+    fun headroomToggleRestoresSavedLevelAndCompensation() {
+        val savedDb = AudioHeadroomBridge.headroomDb
+        val savedEnabled = AudioHeadroomBridge.enabled
+        val savedMatch = AudioGainBridge.loudnessMatchEnabled
+        try {
+            AudioGainBridge.loudnessMatchEnabled = true
+            AudioHeadroomBridge.enabled = true
+            AudioHeadroomBridge.headroomDb = -2f
+            assertEquals(-2f, AudioHeadroomBridge.processor.gainDb, 0f)
+            assertEquals(2f, AudioGainBridge.effectCompensationDb, 0f)
+
+            AudioHeadroomBridge.enabled = false
+            assertEquals(-2f, AudioHeadroomBridge.headroomDb, 0f)
+            assertEquals(0f, AudioHeadroomBridge.processor.gainDb, 0f)
+            assertEquals(0f, AudioGainBridge.effectCompensationDb, 0f)
+
+            AudioHeadroomBridge.enabled = true
+            assertEquals(-2f, AudioHeadroomBridge.processor.gainDb, 0f)
+            assertEquals(2f, AudioGainBridge.effectCompensationDb, 0f)
+            AudioHeadroomBridge.headroomDb = -1f
+            assertEquals(-1f, AudioHeadroomBridge.processor.gainDb, 0f)
+            assertEquals(1f, AudioGainBridge.effectCompensationDb, 0f)
+        } finally {
+            AudioGainBridge.loudnessMatchEnabled = savedMatch
+            AudioHeadroomBridge.headroomDb = savedDb
+            AudioHeadroomBridge.enabled = savedEnabled
+        }
     }
 
     // --- ToneAudioProcessor ---

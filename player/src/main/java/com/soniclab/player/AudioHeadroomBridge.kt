@@ -13,13 +13,28 @@ package com.soniclab.player
 object AudioHeadroomBridge {
     val processor = GainAudioProcessor().also { it.gainDb = DEFAULT_HEADROOM_DB }
 
-    var headroomDb: Float
-        get() = processor.gainDb
+    @Volatile
+    private var savedHeadroomDb = DEFAULT_HEADROOM_DB
+
+    @Volatile
+    var enabled: Boolean = true
         set(value) {
-            val db = value.coerceIn(-3f, 0f)
-            processor.gainDb = db
-            AudioGainBridge.effectCompensationDb = if (AudioGainBridge.loudnessMatchEnabled) -db else 0f
+            field = value
+            applyHeadroom()
         }
+
+    var headroomDb: Float
+        get() = savedHeadroomDb
+        set(value) {
+            savedHeadroomDb = value.coerceIn(-3f, 0f)
+            applyHeadroom()
+        }
+
+    private fun applyHeadroom() {
+        val db = if (enabled) savedHeadroomDb else 0f
+        processor.gainDb = db
+        AudioGainBridge.effectCompensationDb = if (AudioGainBridge.loudnessMatchEnabled) -db else 0f
+    }
 
     private const val DEFAULT_HEADROOM_DB = -1.5f
 }

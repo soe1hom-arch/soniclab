@@ -119,6 +119,7 @@ fun EqualizerScreen(container: AppContainer) {
     val bass by vm.bassStrength.collectAsStateWithLifecycle()
     val playerState by container.playerController.uiState.collectAsStateWithLifecycle()
     val headroom by vm.headroomDb.collectAsStateWithLifecycle(initialValue = -1.5f)
+    val headroomEnabled by vm.headroomEnabled.collectAsStateWithLifecycle(initialValue = true)
     val effectsEnabled by vm.effectsEnabled.collectAsStateWithLifecycle(initialValue = true)
     val loudnessMatchEnabled by vm.loudnessMatchEnabled.collectAsStateWithLifecycle(initialValue = true)
     val userPresets by vm.userPresets.collectAsStateWithLifecycle(initialValue = emptyList())
@@ -249,7 +250,7 @@ fun EqualizerScreen(container: AppContainer) {
             title = "Prasetel Equalizer",
             subtitle = "Prasetel suara, band EQ, bass & balance",
             icon = Icons.Rounded.Tune,
-            help = "Preset mengubah karakter suara secara menyeluruh. Band EQ mengatur frekuensi tertentu, Bass menambah energi rendah, Balance mengatur distribusi kiri-kanan, dan Headroom memberi ruang aman sebelum efek diproses.",
+            help = "Preset mengubah karakter suara. Band EQ mengatur frekuensi, Bass menambah energi rendah, dan Balance mengatur kiri-kanan. Headroom menurunkan level sebelum EQ; Kompensasi Loudness dapat menaikkannya kembali sebelum EQ. Limiter akhir mengendalikan puncak, tetapi tidak menjamin suara bebas distorsi.",
             initiallyExpanded = true,
             onReset = {
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -348,33 +349,6 @@ fun EqualizerScreen(container: AppContainer) {
                 valueText = balanceText,
                 onValueChange = vm::updateBalance
             )
-            ToneSlider(
-                label = "Headroom / Preamp",
-                value = headroom,
-                valueRange = -3f..0f,
-                valueText = String.format(Locale.US, "%.1f dB", headroom),
-                onValueChange = vm::setHeadroom
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text("Kompensasi Loudness", style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        "Menjaga level efek saat headroom digunakan.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Switch(
-                    checked = loudnessMatchEnabled,
-                    onCheckedChange = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        vm.setLoudnessMatchEnabled(it)
-                    }
-                )
-            }
             if (directOutput) {
                 Text(
                     "Meter DSP tidak tersedia dalam Mode Langsung.",
@@ -383,6 +357,56 @@ fun EqualizerScreen(container: AppContainer) {
                 )
             } else {
                 OutputMeter(vm.outputPeakDb, vm.gainReductionDb)
+            }
+        }
+
+        SettingSection(
+            title = "Headroom (Lanjutan)",
+            subtitle = if (headroomEnabled) "Aktif" else "Nonaktif",
+            icon = Icons.Rounded.Tune,
+            help = "Headroom menurunkan level sebelum EQ. Kompensasi Loudness dapat menaikkannya kembali sebelum EQ. Limiter akhir mengendalikan puncak, tetapi tidak menjamin suara bebas distorsi.",
+            initiallyExpanded = false
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Headroom", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                Switch(checked = headroomEnabled, onCheckedChange = vm::setHeadroomEnabled)
+            }
+            ToneSlider(
+                label = "Headroom / Preamp",
+                value = headroom,
+                valueRange = -3f..0f,
+                valueText = String.format(Locale.US, "%.1f dB", headroom),
+                onValueChange = vm::setHeadroom,
+                enabled = headroomEnabled
+            )
+            Text(
+                "Saat nonaktif, level 0 dB digunakan dan nilai slider disimpan. Matikan Kompensasi Loudness agar penurunan tetap berlaku sebelum EQ. Tidak berlaku di Mode Langsung.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Kompensasi Loudness", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "Dapat menaikkan kembali level sebelum EQ sebesar penurunan headroom.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = loudnessMatchEnabled,
+                    enabled = headroomEnabled,
+                    onCheckedChange = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        vm.setLoudnessMatchEnabled(it)
+                    }
+                )
             }
         }
 
@@ -654,7 +678,7 @@ private fun OutputMeter(peakDb: Float, reductionDb: Float) {
     val reductionLabel = if (reductionDb < -0.1f) {
         String.format(Locale.US, "Proteksi %.1f dB", reductionDb)
     } else {
-        "Tidak ada clipping"
+        "Proteksi tidak terdeteksi saat ini"
     }
     Column(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -1030,7 +1054,8 @@ private fun ToneSlider(
     valueRange: ClosedFloatingPointRange<Float>,
     valueText: String,
     onValueChange: (Float) -> Unit,
-    steps: Int = 0
+    steps: Int = 0,
+    enabled: Boolean = true
 ) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
@@ -1046,6 +1071,7 @@ private fun ToneSlider(
             onValueChange = onValueChange,
             valueRange = valueRange,
             steps = steps,
+            enabled = enabled,
             colors = SliderDefaults.colors(
                 thumbColor = CyanAccent,
                 activeTrackColor = CyanAccent,

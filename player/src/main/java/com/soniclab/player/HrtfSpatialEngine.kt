@@ -1,13 +1,26 @@
 package com.soniclab.player
 
-class HrtfSpatialEngine private constructor(
+internal interface HrtfRenderer {
+    fun process(
+        input: FloatArray,
+        output: FloatArray,
+        frames: Int,
+        azimuthDegrees: Float,
+        elevationDegrees: Float,
+        reverbWet: Float
+    ): Boolean
+
+    fun release()
+}
+
+internal class HrtfSpatialEngine private constructor(
     nativeHandle: Long
-) {
+) : HrtfRenderer {
     @Volatile
     private var handle: Long = nativeHandle
 
     @Synchronized
-    fun process(
+    override fun process(
         input: FloatArray,
         output: FloatArray,
         frames: Int,
@@ -30,7 +43,7 @@ class HrtfSpatialEngine private constructor(
     }
 
     @Synchronized
-    fun release() {
+    override fun release() {
         val currentHandle = handle
         if (currentHandle != 0L) {
             handle = 0L

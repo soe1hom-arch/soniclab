@@ -30,7 +30,7 @@ data class EffectSettings(
     val surround: Boolean = false,
     val spatialWidth: Float = 0.35f,
     val rotationSeconds: Float = 8f,
-    val panDepth: Float = 0.95f,
+    val panDepth: Float = 0.60f,
     val balance: Float = 0f,
     val trebleDb: Float = 0f,
     val reverbWet: Float = 0f,
@@ -46,7 +46,8 @@ data class EffectSettings(
     val loudnessMatchEnabled: Boolean = true,
     val directOutputEnabled: Boolean = false,
     val hiResOutput: Boolean = false,
-    val headroomDb: Float = -1.5f
+    val headroomDb: Float = -1.5f,
+    val headroomEnabled: Boolean = true
 )
 
 /**
@@ -88,6 +89,7 @@ class SettingsRepository(private val context: Context) {
         val DIRECT_OUTPUT_ENABLED = booleanPreferencesKey("direct_output_enabled")
         val HI_RES_OUTPUT = booleanPreferencesKey("hi_res_output")
         val HEADROOM_DB = floatPreferencesKey("headroom_db")
+        val HEADROOM_ENABLED = booleanPreferencesKey("headroom_enabled")
         val RECENT_TRACK_IDS = stringPreferencesKey("recent_track_ids")
         val USER_PRESETS = stringPreferencesKey("user_presets")
     }
@@ -107,6 +109,7 @@ class SettingsRepository(private val context: Context) {
     val directOutputEnabled: Flow<Boolean> = context.dataStore.data.map { it[Keys.DIRECT_OUTPUT_ENABLED] ?: false }
     val hiResOutputEnabled: Flow<Boolean> = context.dataStore.data.map { it[Keys.HI_RES_OUTPUT] ?: false }
     val headroomDb: Flow<Float> = context.dataStore.data.map { it[Keys.HEADROOM_DB] ?: -1.5f }
+    val headroomEnabled: Flow<Boolean> = context.dataStore.data.map { it[Keys.HEADROOM_ENABLED] ?: true }
     val recentTrackIds: Flow<List<Long>> = context.dataStore.data.map { prefs ->
         prefs[Keys.RECENT_TRACK_IDS].orEmpty().split(",")
             .mapNotNull { it.toLongOrNull() }
@@ -123,7 +126,9 @@ class SettingsRepository(private val context: Context) {
         if (p[Keys.SPATIAL_STYLE_V2] != true) {
             context.dataStore.edit {
                 it[Keys.SPATIAL_ROTATION] = 8f
-                it[Keys.SPATIAL_PAN_DEPTH] = 0.95f
+                if (it[Keys.SPATIAL_PAN_DEPTH] == null) {
+                    it[Keys.SPATIAL_PAN_DEPTH] = 0.60f
+                }
                 it[Keys.SPATIAL_STYLE_V2] = true
             }
             p = context.dataStore.data.first()
@@ -136,7 +141,7 @@ class SettingsRepository(private val context: Context) {
             surround = p[Keys.SPATIAL_SURROUND] ?: false,
             spatialWidth = p[Keys.SPATIAL_WIDTH] ?: 0.35f,
             rotationSeconds = p[Keys.SPATIAL_ROTATION] ?: 8f,
-            panDepth = p[Keys.SPATIAL_PAN_DEPTH] ?: 0.95f,
+            panDepth = p[Keys.SPATIAL_PAN_DEPTH] ?: 0.60f,
             balance = p[Keys.BALANCE] ?: 0f,
             trebleDb = p[Keys.TREBLE_DB] ?: 0f,
             reverbWet = p[Keys.REVERB_WET] ?: 0f,
@@ -152,7 +157,8 @@ class SettingsRepository(private val context: Context) {
             loudnessMatchEnabled = p[Keys.LOUDNESS_MATCH_ENABLED] ?: true,
             directOutputEnabled = p[Keys.DIRECT_OUTPUT_ENABLED] ?: false,
             hiResOutput = p[Keys.HI_RES_OUTPUT] ?: false,
-            headroomDb = p[Keys.HEADROOM_DB] ?: -1.5f
+            headroomDb = p[Keys.HEADROOM_DB] ?: -1.5f,
+            headroomEnabled = p[Keys.HEADROOM_ENABLED] ?: true
         )
     }
 
@@ -226,6 +232,10 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setHeadroomDb(db: Float) {
         context.dataStore.edit { it[Keys.HEADROOM_DB] = db.coerceIn(-3f, 0f) }
+    }
+
+    suspend fun setHeadroomEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.HEADROOM_ENABLED] = enabled }
     }
 
     suspend fun saveUserPreset(preset: UserPreset) {

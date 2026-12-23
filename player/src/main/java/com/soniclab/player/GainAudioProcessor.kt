@@ -8,12 +8,13 @@ package com.soniclab.player
 import kotlin.math.pow
 
 /**
- * Per-track gain in dB. Three independent stages sum together so system
+ * Per-track gain in dB. Four independent stages sum together so system
  * toggles never disturb the user's sound:
  *
  * - [gainDb]: fixed gain (e.g. pre-effect headroom),
  * - [baseGainDb]: user/preset loudness boost (never touched by toggles),
  * - [autoGainDb]: ReplayGain auto-normalization (0 when disabled).
+ * - [effectCompensationDb]: optional headroom compensation.
  *
  * 0 dB total = passthrough. Runs on the audio thread.
  */
@@ -34,7 +35,8 @@ class GainAudioProcessor : PcmAudioProcessor() {
     @Volatile
     var effectCompensationDb: Float = 0f
 
-    override fun isEffectActive(): Boolean = gainDb != 0f || baseGainDb != 0f || autoGainDb != 0f
+    override fun isEffectActive(): Boolean =
+        gainDb != 0f || baseGainDb != 0f || autoGainDb != 0f || effectCompensationDb != 0f
 
     override fun processSamples(input: FloatArray, frames: Int): FloatArray {
         val gain = 10f.pow((gainDb + baseGainDb + autoGainDb + effectCompensationDb) / 20f)
