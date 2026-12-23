@@ -21,6 +21,7 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
     val directOutputEnabled = container.settingsRepository.directOutputEnabled
     val hiResOutputEnabled = container.settingsRepository.hiResOutputEnabled
     val headroomDb = container.settingsRepository.headroomDb
+    val headroomEnabled = container.settingsRepository.headroomEnabled
 
     fun setAmoled(enabled: Boolean) {
         viewModelScope.launch { container.settingsRepository.setAmoledTheme(enabled) }
@@ -52,5 +53,9 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
 
     fun setHeadroom(db: Float) {
         viewModelScope.launch { container.settingsRepository.setHeadroomDb(db) }
+    }
+
+    fun setHeadroomEnabled(enabled: Boolean) {
+        viewModelScope.launch { container.settingsRepository.setHeadroomEnabled(enabled) }
     }
 }

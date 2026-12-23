@@ -10,13 +10,11 @@ import kotlin.math.exp
 import kotlin.math.max
 
 /**
- * Final safety stage of the playback chain: a transparent peak limiter that
- * scales whole frames down instead of letting hard clipping truncate samples.
- * Boosting presets (bass + treble) can push peaks past full scale; the limiter
- * catches that at the end, so loud tracks stay clean instead of "pecah".
+ * Final safety stage of the playback chain. The peak of each input buffer
+ * determines the maximum gain applied to its frames, with linked channels.
+ * This is a sample-peak limiter, not a true-peak or delayed lookahead limiter.
  *
- * Attack is instantaneous (the transient frame itself is attenuated, so there
- * is no click); release is slow to avoid pumping.
+ * Attack is instantaneous; release returns smoothly toward the allowed gain.
  */
 class LimiterAudioProcessor : PcmAudioProcessor() {
 
@@ -40,39 +38,33 @@ class LimiterAudioProcessor : PcmAudioProcessor() {
     var threshold: Float = DEFAULT_THRESHOLD
 
     private var currentGain = 1f
-    private val lookaheadBuffer = FloatArray(LOOKAHEAD_FRAMES)
-    private var lookaheadPos = 0
-    private var lookaheadFilled = false
 
     override fun isEffectActive(): Boolean = true
 
     override fun processSamples(input: FloatArray, frames: Int): FloatArray {
-        // Scan ahead to find the peak in the lookahead window so transients
-        // are attenuated *before* they hit the output — no more hard-clip
-        // clicks on bass attacks.
-        var futurePeak = 0f
-        for (i in input.indices) futurePeak = max(futurePeak, abs(input[i]))
-        lookaheadBuffer[lookaheadPos] = futurePeak
-        lookaheadPos = (lookaheadPos + 1) % LOOKAHEAD_FRAMES
-        if (lookaheadPos == 0) lookaheadFilled = true
+        if (frames == 0) return input
 
-        // Determine the worst peak the buffer has seen recently.
         var bufferPeak = 0f
-        val count = if (lookaheadFilled) LOOKAHEAD_FRAMES else lookaheadPos
-        for (i in 0 until count) bufferPeak = max(bufferPeak, lookaheadBuffer[i])
+        for (sample in input) bufferPeak = max(bufferPeak, abs(sample))
 
         val target = if (bufferPeak > threshold && bufferPeak > 0f) threshold / bufferPeak else 1f
-        currentGain = if (target < currentGain) {
-            target
-        } else {
-            val releaseCoef = 1f - exp(-1f / (RELEASE_MS / 1000f * sampleRateHz / frames.toFloat()))
-            currentGain + (target - currentGain) * releaseCoef
+        currentGain = minOf(currentGain, target)
+        val releaseCoef = 1f - exp(-1f / (RELEASE_MS / 1000f * sampleRateHz))
+        var peak = 0f
+        var appliedGain = currentGain
+        var index = 0
+        repeat(frames) {
+            appliedGain = currentGain
+            repeat(outputChannels) {
+                val value = input[index] * appliedGain
+                input[index++] = value
+                peak = max(peak, abs(value))
+            }
+            currentGain += (target - currentGain) * releaseCoef
         }
-        for (i in input.indices) input[i] *= currentGain
-        val peak = input.maxOfOrNull { abs(it) } ?: 0f
         outputPeakDb = if (peak > 0f) (20f * kotlin.math.log10(peak)).coerceAtLeast(-60f) else -60f
-        gainReductionDb = if (currentGain in 0f..1f && currentGain > 0f) {
-            (20f * kotlin.math.log10(currentGain)).coerceAtMost(0f)
+        gainReductionDb = if (appliedGain in 0f..1f && appliedGain > 0f) {
+            (20f * kotlin.math.log10(appliedGain)).coerceAtMost(0f)
         } else 0f
         return input
     }
@@ -81,16 +73,12 @@ class LimiterAudioProcessor : PcmAudioProcessor() {
         currentGain = 1f
         outputPeakDb = -60f
         gainReductionDb = 0f
-        lookaheadPos = 0
-        lookaheadFilled = false
     }
 
     override fun onFlush() {
         currentGain = 1f
         outputPeakDb = -60f
         gainReductionDb = 0f
-        lookaheadPos = 0
-        lookaheadFilled = false
     }
 
     companion object {
@@ -98,7 +86,5 @@ class LimiterAudioProcessor : PcmAudioProcessor() {
         // transient headroom than the old 0.90 ceiling (~-0.9 dB).
         const val DEFAULT_THRESHOLD = 0.98f
         private const val RELEASE_MS = 120f
-        /** Lookahead in frames (~5 ms at 44.1 kHz). */
-        private const val LOOKAHEAD_FRAMES = 220
     }
 }

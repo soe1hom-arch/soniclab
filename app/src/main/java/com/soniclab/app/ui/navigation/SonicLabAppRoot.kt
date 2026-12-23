@@ -140,10 +140,15 @@ fun SonicLabAppRoot(container: AppContainer) {
         container.playerController.setHiResOutput(hiResOutputEnabled)
     }
 
-    val headroomDb by container.settingsRepository.headroomDb
-        .collectAsStateWithLifecycle(initialValue = 0f)
-    LaunchedEffect(headroomDb) {
-        container.playerController.setHeadroomDb(headroomDb)
+    LaunchedEffect(container) {
+        container.settingsRepository.headroomDb.collect {
+            container.playerController.setHeadroomDb(it)
+        }
+    }
+    LaunchedEffect(container) {
+        container.settingsRepository.headroomEnabled.collect {
+            com.soniclab.player.AudioHeadroomBridge.enabled = it
+        }
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current

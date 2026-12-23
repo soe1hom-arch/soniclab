@@ -112,6 +112,7 @@ class AppContainer(context: Context) {
         AudioGainBridge.loudnessMatchEnabled = s.loudnessMatchEnabled
         AudioBypassBridge.masterEffectsEnabled = s.effectsEnabled
         AudioBypassBridge.abBypass = false
+        AudioHeadroomBridge.enabled = s.headroomEnabled
         AudioHeadroomBridge.headroomDb = s.headroomDb
 
         // Apply the output format first. If Direct mode must be enabled, the
