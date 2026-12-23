@@ -169,7 +169,8 @@ abstract class PcmAudioProcessor : AudioProcessor {
         val bytes = ByteBuffer.allocate(values.size * bytesPerSample)
             .order(ByteOrder.nativeOrder())
         if (encoding == C.ENCODING_PCM_FLOAT) {
-            for (v in values) bytes.putFloat(v.coerceIn(-1f, 1f))
+            // Preserve intermediate overshoot for the final limiter.
+            for (v in values) bytes.putFloat(v)
         } else {
             encode16(values, bytes)
         }

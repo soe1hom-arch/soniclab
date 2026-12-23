@@ -223,6 +223,15 @@ class AudioProcessorsTest {
     }
 
     @Test
+    fun gain_pcm16StillSaturatesOvershoot() {
+        val p = GainAudioProcessor()
+        p.gainDb = 6.02f
+        p.configure(stereoPcm16)
+        p.queueInput(pcm16(30000, -30000))
+        assertArrayEquals(shortArrayOf(Short.MAX_VALUE, Short.MIN_VALUE), readShorts(p.getOutput()))
+    }
+
+    @Test
     fun gain_baseAndAutoAreAdditive() {
         val p = GainAudioProcessor()
         p.configure(stereoFloat)

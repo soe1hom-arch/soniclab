@@ -74,6 +74,28 @@ class DspFramePipelineTest {
     }
 
     @Test
+    fun hotSignalReachesLimiterWithoutClipping() {
+        val headroom = GainAudioProcessor().apply { gainDb = -1.5f }
+        val gain = GainAudioProcessor().apply {
+            baseGainDb = 3f
+            effectCompensationDb = 1.5f
+        }
+        val pipeline = DspFramePipeline(listOf(headroom, gain, LimiterAudioProcessor()))
+        pipeline.configure(stereoFloat)
+        val samples = floatArrayOf(0.95f, -0.95f, 0.475f, -0.475f)
+        val input = ByteBuffer.allocate(samples.size * 4).order(ByteOrder.LITTLE_ENDIAN)
+        samples.forEach { input.putFloat(it) }
+        input.flip()
+
+        val out = readFloats(pipeline.process(input, C.ENCODING_PCM_FLOAT))
+
+        assertEquals(LimiterAudioProcessor.DEFAULT_THRESHOLD, out[0], 1e-5f)
+        assertEquals(-out[0], out[1], 1e-5f)
+        assertEquals(out[0] / 2f, out[2], 1e-5f)
+        assertEquals(-out[2], out[3], 1e-5f)
+    }
+
+    @Test
     fun eqBoostRaisesAmplitude() {
         val eq = EqualizerAudioProcessor()
         val pipeline = DspFramePipeline(listOf(eq))
