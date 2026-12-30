@@ -27,6 +27,7 @@ class AudioProcessorsTest {
     private val stereoPcm16 = AudioProcessor.AudioFormat(44100, 2, C.ENCODING_PCM_16BIT)
     private val monoPcm16 = AudioProcessor.AudioFormat(44100, 1, C.ENCODING_PCM_16BIT)
     private val stereoFloat = AudioProcessor.AudioFormat(44100, 2, C.ENCODING_PCM_FLOAT)
+    private val monoFloat = AudioProcessor.AudioFormat(44100, 1, C.ENCODING_PCM_FLOAT)
 
     private fun pcm16(vararg values: Short): ByteBuffer {
         val b = ByteBuffer.allocate(values.size * 2).order(ByteOrder.nativeOrder())
