@@ -29,15 +29,27 @@ class ToneAudioProcessor : PcmAudioProcessor() {
     @Volatile
     var trebleDb: Float = 0f
 
-    private var cachedBassDb = 0f
-    private var cachedTrebleDb = 0f
-    private var bassA = FloatArray(3)
+    private var cachedBassDb = Float.NaN
+    private var cachedTrebleDb = Float.NaN
+    private var bassA = floatArrayOf(1f, 0f, 0f)
     private var bassB = FloatArray(2)
-    private var trebleA = FloatArray(3)
+    private var trebleA = floatArrayOf(1f, 0f, 0f)
     private var trebleB = FloatArray(2)
+    private var targetBassA = bassA.copyOf()
+    private var targetBassB = bassB.copyOf()
+    private var targetTrebleA = trebleA.copyOf()
+    private var targetTrebleB = trebleB.copyOf()
+    private var stepBassA = FloatArray(3)
+    private var stepBassB = FloatArray(2)
+    private var stepTrebleA = FloatArray(3)
+    private var stepTrebleB = FloatArray(2)
+    private var smoothingFramesRemaining = 0
     private var state = FloatArray(0)
 
-    override fun isEffectActive(): Boolean = bassDb != 0f || trebleDb != 0f
+    override fun isEffectActive(): Boolean =
+        bassDb != 0f || trebleDb != 0f ||
+            bassDb != cachedBassDb || trebleDb != cachedTrebleDb ||
+            smoothingFramesRemaining > 0
 
     override fun onFormatChanged() {
         resetState()
@@ -51,12 +63,28 @@ class ToneAudioProcessor : PcmAudioProcessor() {
         cachedBassDb = Float.NaN
         cachedTrebleDb = Float.NaN
         state = FloatArray(inputChannels * 8)
+        bassA = floatArrayOf(1f, 0f, 0f)
+        bassB = FloatArray(2)
+        trebleA = floatArrayOf(1f, 0f, 0f)
+        trebleB = FloatArray(2)
+        targetBassA = bassA.copyOf()
+        targetBassB = bassB.copyOf()
+        targetTrebleA = trebleA.copyOf()
+        targetTrebleB = trebleB.copyOf()
+        stepBassA = FloatArray(3)
+        stepBassB = FloatArray(2)
+        stepTrebleA = FloatArray(3)
+        stepTrebleB = FloatArray(2)
+        smoothingFramesRemaining = 0
+        updateCoeffs(immediate = true)
     }
 
     override fun processSamples(input: FloatArray, frames: Int): FloatArray {
         updateCoeffs()
+        val channels = inputChannels.coerceAtLeast(1)
         for (i in input.indices) {
-            val c = i % inputChannels
+            if (i % channels == 0) advanceCoefficients()
+            val c = i % channels
             val base = c * 8
             val x0 = input[i]
 
@@ -87,19 +115,69 @@ class ToneAudioProcessor : PcmAudioProcessor() {
         return input
     }
 
-    private fun updateCoeffs() {
+    private fun updateCoeffs(immediate: Boolean = false) {
         val bass = bassDb.coerceIn(-6f, 6f)
         val treble = trebleDb.coerceIn(-6f, 6f)
-        if (bass == cachedBassDb && treble == cachedTrebleDb) return
+        if (!immediate && bass == cachedBassDb && treble == cachedTrebleDb) return
         cachedBassDb = bass
         cachedTrebleDb = treble
+        val rampFrames = smoothingFrameCount()
         val (ba, bb) = shelfCoeffs(sampleRateHz, BASS_FREQ_HZ, bass, SHELF_Q)
-        bassA = ba
-        bassB = bb
         val (ta, tb) = shelfCoeffs(sampleRateHz, TREBLE_FREQ_HZ, treble, SHELF_Q)
-        trebleA = ta
-        trebleB = tb
+        targetBassA = ba
+        targetBassB = bb
+        targetTrebleA = ta
+        targetTrebleB = tb
+        setCoefficientSteps(bassA, targetBassA, stepBassA, immediate, rampFrames)
+        setCoefficientSteps(bassB, targetBassB, stepBassB, immediate, rampFrames)
+        setCoefficientSteps(trebleA, targetTrebleA, stepTrebleA, immediate, rampFrames)
+        setCoefficientSteps(trebleB, targetTrebleB, stepTrebleB, immediate, rampFrames)
+        if (immediate) {
+            copyCoefficients(targetBassA, bassA)
+            copyCoefficients(targetBassB, bassB)
+            copyCoefficients(targetTrebleA, trebleA)
+            copyCoefficients(targetTrebleB, trebleB)
+        }
+        smoothingFramesRemaining = if (immediate) 0 else rampFrames
     }
+
+    private fun advanceCoefficients() {
+        if (smoothingFramesRemaining <= 0) return
+        addSteps(bassA, stepBassA)
+        addSteps(bassB, stepBassB)
+        addSteps(trebleA, stepTrebleA)
+        addSteps(trebleB, stepTrebleB)
+        smoothingFramesRemaining--
+        if (smoothingFramesRemaining == 0) {
+            copyCoefficients(targetBassA, bassA)
+            copyCoefficients(targetBassB, bassB)
+            copyCoefficients(targetTrebleA, trebleA)
+            copyCoefficients(targetTrebleB, trebleB)
+        }
+    }
+
+    private fun setCoefficientSteps(
+        current: FloatArray,
+        target: FloatArray,
+        steps: FloatArray,
+        immediate: Boolean,
+        rampFrames: Int
+    ) {
+        for (i in current.indices) {
+            steps[i] = if (immediate) 0f else (target[i] - current[i]) / rampFrames
+        }
+    }
+
+    private fun addSteps(current: FloatArray, steps: FloatArray) {
+        for (i in current.indices) current[i] += steps[i]
+    }
+
+    private fun copyCoefficients(source: FloatArray, target: FloatArray) {
+        System.arraycopy(source, 0, target, 0, source.size)
+    }
+
+    private fun smoothingFrameCount(): Int =
+        (sampleRateHz * PARAMETER_SMOOTHING_MS / 1000f).toInt().coerceAtLeast(1)
 
     private fun shelfCoeffs(fs: Int, fc: Float, gainDb: Float, q: Float): Pair<FloatArray, FloatArray> {
         // RBJ audio-eq-cookbook low/high shelf. Low=boost/cut below the
@@ -137,5 +215,6 @@ class ToneAudioProcessor : PcmAudioProcessor() {
         private const val BASS_FREQ_HZ = 150f
         private const val TREBLE_FREQ_HZ = 3200f
         private const val SHELF_Q = 0.71f
+        private const val PARAMETER_SMOOTHING_MS = 20f
     }
 }
