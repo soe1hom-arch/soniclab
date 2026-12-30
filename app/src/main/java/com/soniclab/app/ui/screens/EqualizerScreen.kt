@@ -555,7 +555,7 @@ fun EqualizerScreen(container: AppContainer) {
                         vm.updateSpatialRoomWet(0.12f)
                         vm.updateSpatialRoomSize(0.5f)
                         vm.updateCrossfeed(0f)
-                        vm.setHeadTrackingEnabled(false)
+                        vm.updateHeadTrackingEnabled(false)
                     }
                 )
             }
@@ -591,7 +591,7 @@ fun EqualizerScreen(container: AppContainer) {
                 Column(horizontalAlignment = Alignment.End) {
                     Switch(
                         checked = vm.headTrackingEnabled,
-                        onCheckedChange = { vm.setHeadTrackingEnabled(it) }
+                        onCheckedChange = { vm.updateHeadTrackingEnabled(it) }
                     )
                     if (vm.headTrackingEnabled && hrtfSelected) {
                         TextButton(onClick = vm::recenterHeadTracking) {
