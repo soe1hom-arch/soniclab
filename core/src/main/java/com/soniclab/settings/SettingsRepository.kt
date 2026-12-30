@@ -31,6 +31,14 @@ data class EffectSettings(
     val spatialWidth: Float = 0.35f,
     val rotationSeconds: Float = 8f,
     val panDepth: Float = 0.60f,
+    val hrtfAzimuth: Float = 0f,
+    val hrtfElevation: Float = 0f,
+    val hrtfDistanceMeters: Float = 1f,
+    val hrtfItdScale: Float = 1f,
+    val hrtfRoomWet: Float = 0.12f,
+    val hrtfRoomSize: Float = 0.5f,
+    val crossfeedAmount: Float = 0f,
+    val headTrackingEnabled: Boolean = false,
     val balance: Float = 0f,
     val trebleDb: Float = 0f,
     val reverbWet: Float = 0f,
@@ -47,7 +55,10 @@ data class EffectSettings(
     val directOutputEnabled: Boolean = false,
     val hiResOutput: Boolean = false,
     val headroomDb: Float = -1.5f,
-    val headroomEnabled: Boolean = true
+    val headroomEnabled: Boolean = true,
+    val masteringEnabled: Boolean = false,
+    val masteringThresholdDb: Float = -18f,
+    val masteringRatio: Float = 2f
 )
 
 /**
@@ -75,6 +86,14 @@ class SettingsRepository(private val context: Context) {
         val SPATIAL_ROTATION = floatPreferencesKey("spatial_rotation")
         val SPATIAL_PAN_DEPTH = floatPreferencesKey("spatial_pan_depth")
         val SPATIAL_STYLE_V2 = booleanPreferencesKey("spatial_style_v2")
+        val HRTF_AZIMUTH = floatPreferencesKey("hrtf_azimuth")
+        val HRTF_ELEVATION = floatPreferencesKey("hrtf_elevation")
+        val HRTF_DISTANCE = floatPreferencesKey("hrtf_distance_meters")
+        val HRTF_ITD_SCALE = floatPreferencesKey("hrtf_itd_scale")
+        val HRTF_ROOM_WET = floatPreferencesKey("hrtf_room_wet")
+        val HRTF_ROOM_SIZE = floatPreferencesKey("hrtf_room_size")
+        val SPATIAL_CROSSFEED = floatPreferencesKey("spatial_crossfeed")
+        val HEAD_TRACKING_ENABLED = booleanPreferencesKey("head_tracking_enabled")
         val BALANCE = floatPreferencesKey("balance")
         val TREBLE_DB = floatPreferencesKey("treble_db")
         val REVERB_WET = floatPreferencesKey("reverb_wet")
@@ -90,6 +109,9 @@ class SettingsRepository(private val context: Context) {
         val HI_RES_OUTPUT = booleanPreferencesKey("hi_res_output")
         val HEADROOM_DB = floatPreferencesKey("headroom_db")
         val HEADROOM_ENABLED = booleanPreferencesKey("headroom_enabled")
+        val MASTERING_ENABLED = booleanPreferencesKey("mastering_enabled")
+        val MASTERING_THRESHOLD_DB = floatPreferencesKey("mastering_threshold_db")
+        val MASTERING_RATIO = floatPreferencesKey("mastering_ratio")
         val RECENT_TRACK_IDS = stringPreferencesKey("recent_track_ids")
         val USER_PRESETS = stringPreferencesKey("user_presets")
     }
@@ -110,6 +132,9 @@ class SettingsRepository(private val context: Context) {
     val hiResOutputEnabled: Flow<Boolean> = context.dataStore.data.map { it[Keys.HI_RES_OUTPUT] ?: false }
     val headroomDb: Flow<Float> = context.dataStore.data.map { it[Keys.HEADROOM_DB] ?: -1.5f }
     val headroomEnabled: Flow<Boolean> = context.dataStore.data.map { it[Keys.HEADROOM_ENABLED] ?: true }
+    val masteringEnabled: Flow<Boolean> = context.dataStore.data.map { it[Keys.MASTERING_ENABLED] ?: false }
+    val masteringThresholdDb: Flow<Float> = context.dataStore.data.map { it[Keys.MASTERING_THRESHOLD_DB] ?: -18f }
+    val masteringRatio: Flow<Float> = context.dataStore.data.map { it[Keys.MASTERING_RATIO] ?: 2f }
     val recentTrackIds: Flow<List<Long>> = context.dataStore.data.map { prefs ->
         prefs[Keys.RECENT_TRACK_IDS].orEmpty().split(",")
             .mapNotNull { it.toLongOrNull() }
@@ -142,6 +167,14 @@ class SettingsRepository(private val context: Context) {
             spatialWidth = p[Keys.SPATIAL_WIDTH] ?: 0.35f,
             rotationSeconds = p[Keys.SPATIAL_ROTATION] ?: 8f,
             panDepth = p[Keys.SPATIAL_PAN_DEPTH] ?: 0.60f,
+            hrtfAzimuth = p[Keys.HRTF_AZIMUTH] ?: 0f,
+            hrtfElevation = p[Keys.HRTF_ELEVATION] ?: 0f,
+            hrtfDistanceMeters = p[Keys.HRTF_DISTANCE] ?: 1f,
+            hrtfItdScale = p[Keys.HRTF_ITD_SCALE] ?: 1f,
+            hrtfRoomWet = p[Keys.HRTF_ROOM_WET] ?: 0.12f,
+            hrtfRoomSize = p[Keys.HRTF_ROOM_SIZE] ?: 0.5f,
+            crossfeedAmount = p[Keys.SPATIAL_CROSSFEED] ?: 0f,
+            headTrackingEnabled = p[Keys.HEAD_TRACKING_ENABLED] ?: false,
             balance = p[Keys.BALANCE] ?: 0f,
             trebleDb = p[Keys.TREBLE_DB] ?: 0f,
             reverbWet = p[Keys.REVERB_WET] ?: 0f,
@@ -158,7 +191,10 @@ class SettingsRepository(private val context: Context) {
             directOutputEnabled = p[Keys.DIRECT_OUTPUT_ENABLED] ?: false,
             hiResOutput = p[Keys.HI_RES_OUTPUT] ?: false,
             headroomDb = p[Keys.HEADROOM_DB] ?: -1.5f,
-            headroomEnabled = p[Keys.HEADROOM_ENABLED] ?: true
+            headroomEnabled = p[Keys.HEADROOM_ENABLED] ?: true,
+            masteringEnabled = p[Keys.MASTERING_ENABLED] ?: false,
+            masteringThresholdDb = p[Keys.MASTERING_THRESHOLD_DB] ?: -18f,
+            masteringRatio = p[Keys.MASTERING_RATIO] ?: 2f
         )
     }
 
@@ -238,6 +274,18 @@ class SettingsRepository(private val context: Context) {
         context.dataStore.edit { it[Keys.HEADROOM_ENABLED] = enabled }
     }
 
+    suspend fun setMasteringEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.MASTERING_ENABLED] = enabled }
+    }
+
+    suspend fun setMasteringThresholdDb(value: Float) {
+        context.dataStore.edit { it[Keys.MASTERING_THRESHOLD_DB] = value.coerceIn(-48f, 0f) }
+    }
+
+    suspend fun setMasteringRatio(value: Float) {
+        context.dataStore.edit { it[Keys.MASTERING_RATIO] = value.coerceIn(1f, 12f) }
+    }
+
     suspend fun saveUserPreset(preset: UserPreset) {
         context.dataStore.edit { prefs ->
             val updated = decodeUserPresets(prefs[Keys.USER_PRESETS])
@@ -276,6 +324,28 @@ class SettingsRepository(private val context: Context) {
             it[Keys.SPATIAL_3D] = spatial3d
             it[Keys.SPATIAL_8D] = spatial8d
             it[Keys.SPATIAL_SURROUND] = surround
+        }
+    }
+
+    suspend fun setSpatialUltra(
+        azimuth: Float,
+        elevation: Float,
+        distanceMeters: Float,
+        itdScale: Float,
+        roomWet: Float,
+        roomSize: Float,
+        crossfeed: Float,
+        headTrackingEnabled: Boolean
+    ) {
+        context.dataStore.edit {
+            it[Keys.HRTF_AZIMUTH] = azimuth.coerceIn(-180f, 180f)
+            it[Keys.HRTF_ELEVATION] = elevation.coerceIn(-45f, 45f)
+            it[Keys.HRTF_DISTANCE] = distanceMeters.coerceIn(0.4f, 3f)
+            it[Keys.HRTF_ITD_SCALE] = itdScale.coerceIn(0.8f, 1.2f)
+            it[Keys.HRTF_ROOM_WET] = roomWet.coerceIn(0f, 0.45f)
+            it[Keys.HRTF_ROOM_SIZE] = roomSize.coerceIn(0f, 1f)
+            it[Keys.SPATIAL_CROSSFEED] = crossfeed.coerceIn(0f, 1f)
+            it[Keys.HEAD_TRACKING_ENABLED] = headTrackingEnabled
         }
     }
 
