@@ -47,6 +47,9 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -65,6 +68,7 @@ import com.soniclab.app.di.AppContainer
 import com.soniclab.app.ui.common.appViewModel
 import com.soniclab.app.ui.theme.CyanAccent
 import com.soniclab.app.ui.theme.PurpleAccent
+import com.soniclab.player.AudioMasteringBridge
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -81,6 +85,11 @@ fun SettingsScreen(container: AppContainer, onOpenAbout: () -> Unit, onOpenEqual
     val hiRes by vm.hiResOutputEnabled.collectAsStateWithLifecycle(initialValue = false)
     val headroom by vm.headroomDb.collectAsStateWithLifecycle(initialValue = -1.5f)
     val headroomEnabled by vm.headroomEnabled.collectAsStateWithLifecycle(initialValue = true)
+    val masteringEnabled by vm.masteringEnabled.collectAsStateWithLifecycle(initialValue = false)
+    val masteringThreshold by vm.masteringThresholdDb.collectAsStateWithLifecycle(initialValue = -18f)
+    val masteringRatio by vm.masteringRatio.collectAsStateWithLifecycle(initialValue = 2f)
+    var thresholdDraft by remember { mutableStateOf(masteringThreshold) }
+    var ratioDraft by remember { mutableStateOf(masteringRatio) }
 
     Column(
         modifier = Modifier
@@ -113,11 +122,13 @@ fun SettingsScreen(container: AppContainer, onOpenAbout: () -> Unit, onOpenEqual
         SettingsCard(title = "Suara", icon = Icons.Rounded.GraphicEq) {
             ToggleRow(
                 icon = Icons.Rounded.AutoAwesome,
-                title = "AI Enhance",
+                title = if (container.enhancer.isAiModelLoaded) "AI Enhance" else "DSP Leveler",
                 subtitle = if (directOutput) {
-                    "Nonaktif saat Mode Langsung aktif — nyalakan kembali untuk efek DSP"
+                    "Nonaktif saat Mode Langsung aktif — nyalakan kembali untuk pemrosesan DSP"
+                } else if (container.enhancer.isAiModelLoaded) {
+                    "Pemrosesan model AI lokal saat playback"
                 } else {
-                    "Penyempurnaan suara real-time saat playback (on-device)"
+                    "Meratakan level secara adaptif; bukan pemulihan detail atau pengurang noise AI"
                 },
                 checked = aiEnhance,
                 enabled = !directOutput,
@@ -139,6 +150,47 @@ fun SettingsScreen(container: AppContainer, onOpenAbout: () -> Unit, onOpenEqual
                 checked = directOutput,
                 onCheckedChange = vm::setDirectOutput
             )
+            RowDivider()
+            ToggleRow(
+                icon = Icons.Rounded.AutoAwesome,
+                title = "Mastering Dynamics Pro",
+                subtitle = if (directOutput) "Tidak aktif saat Mode Langsung digunakan" else "Kompresi stereo-tertaut dengan soft knee dan parallel mix",
+                checked = masteringEnabled,
+                enabled = !directOutput,
+                onCheckedChange = { vm.setMasteringEnabled(it); AudioMasteringBridge.enabled = it }
+            )
+            if (masteringEnabled && !directOutput) {
+                RowDivider()
+                Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Threshold", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                        ValuePill(String.format(Locale.US, "%.0f dB", thresholdDraft))
+                    }
+                    Slider(
+                        value = thresholdDraft,
+                        onValueChange = { thresholdDraft = it; AudioMasteringBridge.thresholdDb = it },
+                        onValueChangeFinished = { vm.setMasteringThresholdDb(thresholdDraft) },
+                        valueRange = -36f..-6f,
+                        colors = accentSliderColors()
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Ratio", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                        ValuePill(String.format(Locale.US, "%.1f:1", ratioDraft))
+                    }
+                    Slider(
+                        value = ratioDraft,
+                        onValueChange = { ratioDraft = it; AudioMasteringBridge.ratio = it },
+                        onValueChangeFinished = { vm.setMasteringRatio(ratioDraft) },
+                        valueRange = 1f..8f,
+                        colors = accentSliderColors()
+                    )
+                    Text(
+                        "Gunakan ringan untuk menjaga dinamika musik. Pengaturan tersimpan otomatis.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
         }
 
         NavCard(
@@ -158,14 +210,13 @@ fun SettingsScreen(container: AppContainer, onOpenAbout: () -> Unit, onOpenEqual
             icon = Icons.Rounded.Speed,
             subtitle = "Kualitas jalur keluaran sebelum dan setelah DSP"
         ) {
-            // Dengan DspAudioSink khusus, rantai DSP selalu berjalan float 32-bit
-            // dan sampai ke AudioTrack sebagai float hi-res, jadi opsi ini hanya
-            // mengubah jalur Direct (tanpa DSP).
+            // This requests Android's float output path; it is not a bit-perfect
+            // or guaranteed 24-bit hardware-output promise.
             ToggleRow(
                 icon = Icons.Rounded.HighQuality,
-                title = "Output Hi-Res 24-bit",
+                title = "Output PCM Float (Direct)",
                 subtitle = if (directOutput) {
-                    "Jalur float 24-bit untuk Mode Langsung (tanpa DSP)"
+                    "Meminta jalur PCM float bila perangkat mendukung; bukan jaminan 24-bit bit-perfect"
                 } else {
                     "Hanya berlaku di Mode Langsung — nyalakan Mode Langsung untuk mengubahnya"
                 },
@@ -209,7 +260,7 @@ fun SettingsScreen(container: AppContainer, onOpenAbout: () -> Unit, onOpenEqual
         }
 
         Text(
-            text = "Enhance berjalan di perangkat: " + container.enhancer.displayName,
+            text = "Pemroses lokal: " + container.enhancer.displayName,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(start = 6.dp, top = 2.dp, bottom = 4.dp)
@@ -222,9 +273,9 @@ fun SettingsScreen(container: AppContainer, onOpenAbout: () -> Unit, onOpenEqual
             ) {
                 IconBadge(Icons.Rounded.SwapHoriz)
                 Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                    Text("Crossfade", style = MaterialTheme.typography.titleMedium)
+                    Text("Fade Antar Lagu", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "Transisi halus antar-lagu",
+                        "Fade-out lagu lama lalu fade-in lagu berikutnya; belum overlap dua lagu",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
