@@ -16,15 +16,27 @@ import com.soniclab.app.ui.theme.SonicLabTheme
 
 class MainActivity : ComponentActivity() {
 
+    private val appContainer get() = (application as SonicLabApp).container
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val container = (application as SonicLabApp).container
+        val container = appContainer
         setContent {
             val amoled by container.settingsRepository.amoledTheme.collectAsStateWithLifecycle(initialValue = false)
             SonicLabTheme(amoled = amoled) {
                 SonicLabAppRoot(container)
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        appContainer.headTrackingController.onResume()
+    }
+
+    override fun onPause() {
+        appContainer.headTrackingController.onPause()
+        super.onPause()
     }
 }
