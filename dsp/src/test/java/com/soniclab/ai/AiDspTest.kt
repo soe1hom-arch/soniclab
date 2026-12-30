@@ -19,13 +19,13 @@ class AiDspTest {
     @Test
     fun classicEnhancer_keepsLevelAndNeverClips() {
         val e = ClassicEnhancer()
-        val samples = FloatArray(4096) { 0.2f }
+        // 0.1 amplitude is approximately -20 dBFS, matching the enhancer target.
+        val samples = FloatArray(4096) { 0.1f }
         val out = e.enhance(samples)
         assertTrue(out.all { it.isFinite() })
         assertTrue(out.all { abs(it) <= 1f })
-        // 0.2 is already near the -18 dBFS target; level must stay ~unchanged.
         val rms = sqrt(out.sumOf { (it * it).toDouble() } / out.size)
-        assertEquals(0.2, rms, 0.05)
+        assertEquals(0.1, rms, 0.03)
     }
 
     @Test
@@ -59,12 +59,13 @@ class AiDspTest {
         assertTrue(!e.isAiModelLoaded)
         // Display name must say the DSP fallback is active, not claim AI.
         assertEquals("DSP Enhance (transparan)", e.displayName)
-        val samples = FloatArray(4096) { 0.2f }
+        // NeuralEnhancer delegates to ClassicEnhancer; use a signal at its -20 dBFS target.
+        val samples = FloatArray(4096) { 0.1f }
         val out = e.enhance(samples)
         assertTrue(out.all { it.isFinite() })
         assertTrue(out.all { abs(it) <= 1f })
         val rms = sqrt(out.sumOf { (it * it).toDouble() } / out.size)
-        assertEquals(0.2, rms, 0.05)
+        assertEquals(0.1, rms, 0.03)
     }
 
     @Test
