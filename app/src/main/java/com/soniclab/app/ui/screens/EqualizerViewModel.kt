@@ -23,6 +23,7 @@ import com.soniclab.player.AudioLimiterBridge
 import com.soniclab.player.AudioReverbBridge
 import com.soniclab.player.AudioSpatialBridge
 import com.soniclab.player.AudioToneBridge
+import com.soniclab.player.HrtfStatus
 import com.soniclab.player.SpatialAudioProcessor
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -103,6 +104,26 @@ class EqualizerViewModel(private val container: AppContainer) : ViewModel() {
         private set
     var panDepth by mutableFloatStateOf(AudioSpatialBridge.panDepth)
         private set
+    var hrtfStatus by mutableStateOf(AudioSpatialBridge.processor.hrtfStatus)
+        private set
+    var hrtfAzimuth by mutableFloatStateOf(AudioSpatialBridge.hrtfAzimuth)
+        private set
+    var hrtfElevation by mutableFloatStateOf(AudioSpatialBridge.hrtfElevation)
+        private set
+    var hrtfDistanceMeters by mutableFloatStateOf(AudioSpatialBridge.hrtfDistanceMeters)
+        private set
+    var hrtfItdScale by mutableFloatStateOf(AudioSpatialBridge.hrtfItdScale)
+        private set
+    var hrtfRoomWet by mutableFloatStateOf(AudioSpatialBridge.hrtfRoomWet)
+        private set
+    var hrtfRoomSize by mutableFloatStateOf(AudioSpatialBridge.hrtfRoomSize)
+        private set
+    var crossfeedAmount by mutableFloatStateOf(AudioSpatialBridge.crossfeedAmount)
+        private set
+    var headTrackingEnabled by mutableStateOf(AudioSpatialBridge.headTrackingEnabled)
+        private set
+    var headTrackingStatus by mutableStateOf(AudioSpatialBridge.headTrackingStatus)
+        private set
 
     init {
         viewModelScope.launch {
@@ -111,6 +132,16 @@ class EqualizerViewModel(private val container: AppContainer) : ViewModel() {
                 spatial3d = state.spatial3d
                 spatial8d = state.spatial8d
                 surround = state.surround
+                hrtfStatus = state.hrtfStatus
+                hrtfAzimuth = state.hrtfAzimuth
+                hrtfElevation = state.hrtfElevation
+                hrtfDistanceMeters = state.hrtfDistanceMeters
+                hrtfItdScale = state.hrtfItdScale
+                hrtfRoomWet = state.hrtfRoomWet
+                hrtfRoomSize = state.hrtfRoomSize
+                crossfeedAmount = state.crossfeedAmount
+                headTrackingEnabled = state.headTrackingEnabled
+                headTrackingStatus = state.headTrackingStatus
             }
         }
     }
@@ -244,6 +275,7 @@ class EqualizerViewModel(private val container: AppContainer) : ViewModel() {
     fun selectSpatialMode(mode: Int) {
         spatialMode = mode
         AudioSpatialBridge.mode = mode
+        container.headTrackingController.onSpatialModeChanged()
         spatial3d = AudioSpatialBridge.spatial3d
         spatial8d = AudioSpatialBridge.spatial8d
         surround = AudioSpatialBridge.surround
@@ -252,18 +284,21 @@ class EqualizerViewModel(private val container: AppContainer) : ViewModel() {
 
     fun set3dEnabled(enabled: Boolean) {
         AudioSpatialBridge.spatial3d = enabled
+        container.headTrackingController.onSpatialModeChanged()
         syncSpatialState()
         persistSpatial()
     }
 
     fun set8dEnabled(enabled: Boolean) {
         AudioSpatialBridge.spatial8d = enabled
+        container.headTrackingController.onSpatialModeChanged()
         syncSpatialState()
         persistSpatial()
     }
 
     fun setSurroundEnabled(enabled: Boolean) {
         AudioSpatialBridge.surround = enabled
+        container.headTrackingController.onSpatialModeChanged()
         syncSpatialState()
         persistSpatial()
     }
@@ -284,6 +319,77 @@ class EqualizerViewModel(private val container: AppContainer) : ViewModel() {
         panDepth = value.coerceIn(0f, 1f)
         AudioSpatialBridge.panDepth = panDepth
         container.appScope.launch { container.settingsRepository.setPanDepth(panDepth) }
+    }
+
+    fun updateHrtfAzimuth(value: Float) {
+        AudioSpatialBridge.hrtfAzimuth = value
+        hrtfAzimuth = AudioSpatialBridge.hrtfAzimuth
+        persistSpatialUltra()
+    }
+
+    fun updateHrtfElevation(value: Float) {
+        AudioSpatialBridge.hrtfElevation = value
+        hrtfElevation = AudioSpatialBridge.hrtfElevation
+        persistSpatialUltra()
+    }
+
+    fun updateHrtfDistance(value: Float) {
+        AudioSpatialBridge.hrtfDistanceMeters = value
+        hrtfDistanceMeters = AudioSpatialBridge.hrtfDistanceMeters
+        persistSpatialUltra()
+    }
+
+    fun updateHrtfHeadWidth(value: Float) {
+        AudioSpatialBridge.hrtfItdScale = value
+        hrtfItdScale = AudioSpatialBridge.hrtfItdScale
+        persistSpatialUltra()
+    }
+
+    fun updateSpatialRoomWet(value: Float) {
+        AudioSpatialBridge.hrtfRoomWet = value
+        hrtfRoomWet = AudioSpatialBridge.hrtfRoomWet
+        persistSpatialUltra()
+    }
+
+    fun updateSpatialRoomSize(value: Float) {
+        AudioSpatialBridge.hrtfRoomSize = value
+        hrtfRoomSize = AudioSpatialBridge.hrtfRoomSize
+        persistSpatialUltra()
+    }
+
+    fun updateCrossfeed(value: Float) {
+        AudioSpatialBridge.crossfeedAmount = value
+        crossfeedAmount = AudioSpatialBridge.crossfeedAmount
+        persistSpatialUltra()
+    }
+
+    fun setHeadTrackingEnabled(enabled: Boolean) {
+        container.headTrackingController.setEnabled(enabled)
+        headTrackingEnabled = AudioSpatialBridge.headTrackingEnabled
+        headTrackingStatus = AudioSpatialBridge.headTrackingStatus
+        persistSpatialUltra()
+    }
+
+    fun recenterHeadTracking() {
+        container.headTrackingController.recenter()
+        headTrackingStatus = AudioSpatialBridge.headTrackingStatus
+    }
+
+    private fun persistSpatialUltra() {
+        val bridge = AudioSpatialBridge
+        val tracking = bridge.headTrackingEnabled
+        container.appScope.launch {
+            container.settingsRepository.setSpatialUltra(
+                azimuth = bridge.hrtfAzimuth,
+                elevation = bridge.hrtfElevation,
+                distanceMeters = bridge.hrtfDistanceMeters,
+                itdScale = bridge.hrtfItdScale,
+                roomWet = bridge.hrtfRoomWet,
+                roomSize = bridge.hrtfRoomSize,
+                crossfeed = bridge.crossfeedAmount,
+                headTrackingEnabled = tracking
+            )
+        }
     }
 
     private fun syncSpatialState() {
