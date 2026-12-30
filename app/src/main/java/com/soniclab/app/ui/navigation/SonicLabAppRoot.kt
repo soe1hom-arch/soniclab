@@ -112,7 +112,7 @@ fun SonicLabAppRoot(container: AppContainer) {
         container.playerController.setCrossfadeMs(crossfadeSeconds * 1000L)
     }
 
-    // Apply the on-device AI enhancer to the real-time playback path.
+    // Apply the configured local DSP/AI enhancer to the real-time playback path.
     val aiEnhanceEnabled by container.settingsRepository.aiEnhanceEnabled
         .collectAsStateWithLifecycle(initialValue = false)
     LaunchedEffect(aiEnhanceEnabled) {
