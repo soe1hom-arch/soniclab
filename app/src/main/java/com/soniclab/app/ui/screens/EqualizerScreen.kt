@@ -331,10 +331,10 @@ fun EqualizerScreen(container: AppContainer) {
                 modifier = Modifier.padding(top = 8.dp, bottom = 8.dp)
             )
             ToneSlider(
-                label = "Bass",
+                label = "Bass Boost",
                 value = bass.toFloat(),
                 valueRange = 0f..1000f,
-                valueText = "${bass / 10}%",
+                valueText = String.format(Locale.US, "+%.1f dB", bass / 1000f * 6f),
                 onValueChange = { vm.setBass(it.toInt()) }
             )
             val balanceText = when {
@@ -456,6 +456,27 @@ fun EqualizerScreen(container: AppContainer) {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            if (spatialMode == SpatialAudioProcessor.MODE_HRTF ||
+                spatialMode == SpatialAudioProcessor.MODE_HRTF_8D
+            ) {
+                val hrtfMessage = when (vm.hrtfStatus) {
+                    com.soniclab.player.HrtfStatus.ACTIVE -> "HRTF aktif — pemrosesan binaural berjalan. Gunakan headphone."
+                    com.soniclab.player.HrtfStatus.PENDING -> "HRTF sedang menyiapkan renderer binaural."
+                    com.soniclab.player.HrtfStatus.UNAVAILABLE -> "HRTF tidak tersedia untuk format kanal atau aset perangkat ini; audio diteruskan tanpa HRTF."
+                    com.soniclab.player.HrtfStatus.FAILED -> "HRTF gagal diproses; audio diteruskan tanpa efek HRTF. Coba ganti track atau mulai ulang playback."
+                    com.soniclab.player.HrtfStatus.OFF -> "HRTF belum aktif. Mulai playback untuk menginisialisasi renderer."
+                }
+                Text(
+                    hrtfMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (vm.hrtfStatus == com.soniclab.player.HrtfStatus.ACTIVE) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                )
+            }
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
                 Text("3D (lebar stereo)", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
                 Switch(
@@ -514,6 +535,149 @@ fun EqualizerScreen(container: AppContainer) {
                     )
                 }
             }
+        }
+
+        SettingSection(
+            title = "Spatial Audio Ultra",
+            subtitle = "Binaural 360°, headphone head tracking, virtual room & audiophile crossfeed",
+            icon = Icons.Rounded.SurroundSound,
+            help = "Gunakan headphone. HRTF memakai dataset SOFA generik bawaan. Penyesuaian lebar kepala mengubah perkiraan perbedaan waktu antartelinga (ITD), bukan hasil pemindaian telinga pribadi. Head tracking memerlukan headset Bluetooth/USB kompatibel yang mengekspos sensor TYPE_HEAD_TRACKER (Android 13+), dan aktif saat aplikasi berada di depan.",
+            initiallyExpanded = false,
+            onReset = {
+                resetConfirm = ResetConfirm(
+                    "Atur Ulang Spatial Audio Ultra",
+                    "Posisi binaural, personal fit, ruang, crossfeed, dan head tracking akan dikembalikan ke nilai bawaan.",
+                    {
+                        vm.updateHrtfAzimuth(0f)
+                        vm.updateHrtfElevation(0f)
+                        vm.updateHrtfDistance(1f)
+                        vm.updateHrtfHeadWidth(1f)
+                        vm.updateSpatialRoomWet(0.12f)
+                        vm.updateSpatialRoomSize(0.5f)
+                        vm.updateCrossfeed(0f)
+                        vm.setHeadTrackingEnabled(false)
+                    }
+                )
+            }
+        ) {
+            if (directOutput) {
+                Text(
+                    "Direct Output sedang aktif. Jalur ini melewati rantai DSP, sehingga HRTF, room acoustics, dan crossfeed tidak diproses. Matikan Direct Output di Pengaturan untuk menggunakan Spatial Audio Ultra.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)
+                )
+            }
+            val hrtfSelected = spatialMode == SpatialAudioProcessor.MODE_HRTF ||
+                spatialMode == SpatialAudioProcessor.MODE_HRTF_8D
+
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Headphone Head Tracking", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        when (vm.headTrackingStatus) {
+                            com.soniclab.player.HeadTrackingStatus.ACTIVE -> "Sensor gerak kepala pada headset aktif — sumber virtual dikunci pada ruang."
+                            com.soniclab.player.HeadTrackingStatus.READY -> if (hrtfSelected) "Head tracker headset siap; gerakan kepala akan diikuti ketika sensor mengirim data." else "Aktif setelah mode HRTF dipilih; sensor belum dipakai sekarang."
+                            com.soniclab.player.HeadTrackingStatus.UNAVAILABLE -> "Sensor head tracker headset tidak tersedia. Sambungkan headphone kompatibel yang menyediakan head tracking (Android 13+)."
+                            com.soniclab.player.HeadTrackingStatus.OFF -> "Nonaktif. Aktifkan untuk mengikuti gerakan kepala dari sensor headset yang kompatibel."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Switch(
+                        checked = vm.headTrackingEnabled,
+                        onCheckedChange = { vm.setHeadTrackingEnabled(it) }
+                    )
+                    if (vm.headTrackingEnabled && hrtfSelected) {
+                        TextButton(onClick = vm::recenterHeadTracking) {
+                            Text("Recenter")
+                        }
+                    }
+                }
+            }
+            if (!hrtfSelected) {
+                Text(
+                    "Pilih mode HRTF atau HRTF + 8D dan sambungkan headset dengan sensor head tracker agar posisi binaural serta pelacakan kepala aktif.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 4.dp)
+                )
+            } else {
+                Text("360° Binaural Positioning", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "Azimuth: 0° depan, +90° kiri, -90° kanan, ±180° belakang. Elevation positif di atas dan negatif di bawah.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                ToneSlider(
+                    label = "Azimuth",
+                    value = vm.hrtfAzimuth,
+                    valueRange = -180f..180f,
+                    valueText = "${vm.hrtfAzimuth.toInt()}°",
+                    onValueChange = vm::updateHrtfAzimuth
+                )
+                ToneSlider(
+                    label = "Elevation",
+                    value = vm.hrtfElevation,
+                    valueRange = -45f..45f,
+                    valueText = "${vm.hrtfElevation.toInt()}°",
+                    onValueChange = vm::updateHrtfElevation
+                )
+                ToneSlider(
+                    label = "Jarak Sumber",
+                    value = vm.hrtfDistanceMeters,
+                    valueRange = 0.4f..3f,
+                    valueText = String.format(Locale.US, "%.1f m", vm.hrtfDistanceMeters),
+                    onValueChange = vm::updateHrtfDistance
+                )
+                Text("Personal Fit — estimasi lebar kepala (ITD)", style = MaterialTheme.typography.titleSmall)
+                ToneSlider(
+                    label = "Head Width",
+                    value = vm.hrtfItdScale,
+                    valueRange = 0.8f..1.2f,
+                    valueText = String.format(Locale.US, "%.2fx", vm.hrtfItdScale),
+                    onValueChange = vm::updateHrtfHeadWidth
+                )
+                Text("Virtual Room Acoustics", style = MaterialTheme.typography.titleSmall)
+                ToneSlider(
+                    label = "Room Size / Decay",
+                    value = vm.hrtfRoomSize,
+                    valueRange = 0f..1f,
+                    valueText = "${(vm.hrtfRoomSize * 100).toInt()}%",
+                    onValueChange = vm::updateSpatialRoomSize
+                )
+                ToneSlider(
+                    label = "Room Wet",
+                    value = vm.hrtfRoomWet,
+                    valueRange = 0f..0.45f,
+                    valueText = "${(vm.hrtfRoomWet / 0.45f * 100).toInt()}%",
+                    onValueChange = vm::updateSpatialRoomWet
+                )
+                Text(
+                    "Room Size mengatur feedback dan damping reverb native. Ini ruang virtual algoritmik, bukan convolution dari impulse response gedung nyata.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+            Text("Audiophile Crossfeed", style = MaterialTheme.typography.titleSmall)
+            Text(
+                "Mencampurkan salinan low-pass yang sangat pelan dan sedikit tertunda ke telinga seberang untuk mengurangi kesan stereo headphone yang terlalu keras.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            ToneSlider(
+                label = "Crossfeed",
+                value = vm.crossfeedAmount,
+                valueRange = 0f..1f,
+                valueText = "${(vm.crossfeedAmount * 100).toInt()}%",
+                onValueChange = vm::updateCrossfeed
+            )
         }
 
         SettingSection(
