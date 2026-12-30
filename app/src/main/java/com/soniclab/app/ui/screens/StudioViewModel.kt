@@ -29,7 +29,7 @@ import java.util.Locale
 
 /**
  * Single studio entry for the playback menu: audio toolkit (convert/cut/join/
- * reverse/pitch/tempo/normalize/vocal-remover) + analyzer (info/waveform/LUFS),
+ * reverse/pitch/tempo/normalize/spectral noise reduction/vocal-remover) + analyzer (info/waveform/LUFS),
  * both bound to the currently playing track.
  */
 class StudioViewModel(private val container: AppContainer) : ViewModel() {
@@ -48,6 +48,8 @@ class StudioViewModel(private val container: AppContainer) : ViewModel() {
     var pitchSemitones by mutableFloatStateOf(0f)
         private set
     var tempoFactor by mutableFloatStateOf(1f)
+        private set
+    var noiseReductionDb by mutableFloatStateOf(12f)
         private set
     var working by mutableStateOf(false)
         private set
@@ -231,6 +233,22 @@ class StudioViewModel(private val container: AppContainer) : ViewModel() {
 
     fun setTempo(value: Float) {
         tempoFactor = value.coerceIn(0.5f, 2f)
+    }
+
+    fun setNoiseReduction(value: Float) {
+        noiseReductionDb = value.coerceIn(0f, 24f)
+    }
+
+    fun spectralDenoise() {
+        runTool("Spectral Noise Reduction (${noiseReductionDb.toInt()} dB)") { uri, output, onProgress ->
+            container.toolkit.spectralDenoise(
+                uri,
+                output,
+                reductionDb = noiseReductionDb,
+                profileDurationMs = 500,
+                onProgress = onProgress
+            )
+        }
     }
 
     fun changePitch() {
