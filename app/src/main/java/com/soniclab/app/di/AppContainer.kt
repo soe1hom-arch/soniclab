@@ -18,6 +18,7 @@ import com.soniclab.player.AudioEnhanceBridge
 import com.soniclab.player.AudioHeadroomBridge
 import com.soniclab.player.AudioGainBridge
 import com.soniclab.player.AudioLimiterBridge
+import com.soniclab.player.AudioMasteringBridge
 import com.soniclab.player.AudioReverbBridge
 import com.soniclab.player.AudioSpatialBridge
 import com.soniclab.player.AudioToneBridge
@@ -53,6 +54,7 @@ class AppContainer(context: Context) {
     val settingsRepository: SettingsRepository = SettingsRepository(appContext)
 
     val playerController: PlayerController = PlayerController(appContext, settingsRepository)
+    val headTrackingController: HeadTrackingController = HeadTrackingController(appContext)
     val audioEffects: EffectsController = EffectsController()
     val visualizerEngine: VisualizerEngine = VisualizerEngine()
 
@@ -60,7 +62,7 @@ class AppContainer(context: Context) {
     val enhancer: AiEnhancer = NeuralEnhancer(appContext)
 
     init {
-        // Feed the on-device enhancer into the playback audio pipeline.
+        // Feed the configured local DSP/AI enhancer into the playback audio pipeline.
         AudioEnhanceBridge.enhancer = enhancer
     }
 
@@ -105,10 +107,21 @@ class AppContainer(context: Context) {
         AudioSpatialBridge.widthStrength = s.spatialWidth
         AudioSpatialBridge.rotationSeconds = s.rotationSeconds
         AudioSpatialBridge.panDepth = s.panDepth
+        AudioSpatialBridge.hrtfAzimuth = s.hrtfAzimuth
+        AudioSpatialBridge.hrtfElevation = s.hrtfElevation
+        AudioSpatialBridge.hrtfDistanceMeters = s.hrtfDistanceMeters
+        AudioSpatialBridge.hrtfItdScale = s.hrtfItdScale
+        AudioSpatialBridge.hrtfRoomWet = s.hrtfRoomWet
+        AudioSpatialBridge.hrtfRoomSize = s.hrtfRoomSize
+        AudioSpatialBridge.crossfeedAmount = s.crossfeedAmount
+        headTrackingController.setEnabled(s.headTrackingEnabled)
 
         // The limiter is a permanent final safety stage. Keep reading the
         // legacy preference for migration compatibility, but do not disable it.
         AudioLimiterBridge.enabled = true
+        AudioMasteringBridge.enabled = s.masteringEnabled
+        AudioMasteringBridge.thresholdDb = s.masteringThresholdDb
+        AudioMasteringBridge.ratio = s.masteringRatio
         AudioGainBridge.loudnessMatchEnabled = s.loudnessMatchEnabled
         AudioBypassBridge.masterEffectsEnabled = s.effectsEnabled
         AudioBypassBridge.abBypass = false
