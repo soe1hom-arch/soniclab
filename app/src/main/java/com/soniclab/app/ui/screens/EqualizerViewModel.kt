@@ -363,7 +363,7 @@ class EqualizerViewModel(private val container: AppContainer) : ViewModel() {
         persistSpatialUltra()
     }
 
-    fun setHeadTrackingEnabled(enabled: Boolean) {
+    fun updateHeadTrackingEnabled(enabled: Boolean) {
         container.headTrackingController.setEnabled(enabled)
         headTrackingEnabled = AudioSpatialBridge.headTrackingEnabled
         headTrackingStatus = AudioSpatialBridge.headTrackingStatus
