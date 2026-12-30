@@ -10,6 +10,7 @@ import androidx.media3.common.audio.AudioProcessor
 import com.soniclab.ai.AiEnhancer
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -57,6 +58,11 @@ class AudioProcessorsTest {
 
     private class FakeHrtfRenderer(var fails: Boolean = false, val failAfter: Int = Int.MAX_VALUE) : HrtfRenderer {
         val angles = mutableListOf<Float>()
+        var lastElevation = 0f
+        var lastWet = 0f
+        var lastDistance = 1f
+        var lastRoomSize = 0.5f
+        var lastItdScale = 1f
         var released = false
 
         override fun process(
@@ -76,9 +82,126 @@ class AudioProcessorsTest {
             return true
         }
 
+        override fun processAdvanced(
+            input: FloatArray,
+            output: FloatArray,
+            frames: Int,
+            azimuthDegrees: Float,
+            elevationDegrees: Float,
+            reverbWet: Float,
+            distanceMeters: Float,
+            roomSize: Float,
+            itdScale: Float
+        ): Boolean {
+            lastElevation = elevationDegrees
+            lastWet = reverbWet
+            lastDistance = distanceMeters
+            lastRoomSize = roomSize
+            lastItdScale = itdScale
+            return process(input, output, frames, azimuthDegrees, elevationDegrees, reverbWet)
+        }
+
         override fun release() {
             released = true
         }
+    }
+
+    @Test
+    fun enhancer_dropsPartialFramesWhenDisabledAndDoesNotReplayThem() {
+        AudioBypassBridge.masterEffectsEnabled = true
+        AudioBypassBridge.abBypass = false
+        val p = EnhanceAudioProcessor()
+        p.enhancer = object : AiEnhancer {
+            override val isAiModelLoaded = false
+            override val displayName = "test passthrough"
+            override fun enhance(samples: FloatArray): FloatArray = samples
+        }
+        p.configure(stereoFloat)
+        p.enabled = true
+
+        // This is smaller than one 10 ms processing chunk and is buffered.
+        p.queueInput(floats(*FloatArray(100) { 0.35f }))
+        assertFalse(p.getOutput().hasRemaining())
+
+        // The first buffer after disabling clears stale partial data and passes through.
+        p.enabled = false
+        p.queueInput(floats(*FloatArray(20) { 0.10f }))
+        assertArrayEquals(FloatArray(20) { 0.10f }, readFloats(p.getOutput()), 1e-6f)
+
+        // Re-enable with exactly one full chunk. None of the old 0.35 samples may leak.
+        p.enabled = true
+        p.queueInput(floats(*FloatArray(441 * 2) { 0.20f }))
+        val output = readFloats(p.getOutput())
+        assertEquals(441 * 2, output.size)
+        assertArrayEquals(FloatArray(output.size) { 0.20f }, output, 1e-6f)
+        p.reset()
+        AudioBypassBridge.masterEffectsEnabled = true
+        AudioBypassBridge.abBypass = false
+    }
+
+    @Test
+    fun spatial_hrtfStatusReportsUnavailableWhenSofaAssetIsMissing() {
+        val p = SpatialAudioProcessor()
+        p.mode = SpatialAudioProcessor.MODE_HRTF
+        p.configure(stereoFloat)
+        assertEquals(HrtfStatus.UNAVAILABLE, p.hrtfStatus)
+        p.reset()
+    }
+
+    @Test
+    fun spatial_hrtfStatusReportsActiveAfterRendererInitialization() {
+        val p = SpatialAudioProcessor { _, _ -> FakeHrtfRenderer() }
+        p.setSofaData(byteArrayOf(1))
+        p.mode = SpatialAudioProcessor.MODE_HRTF
+        p.configure(stereoFloat)
+        assertEquals(HrtfStatus.ACTIVE, p.hrtfStatus)
+        p.reset()
+    }
+
+    @Test
+    fun spatial_hrtfStatusReportsFailureWhenRendererStopsProcessing() {
+        val p = SpatialAudioProcessor { _, _ -> FakeHrtfRenderer(fails = true) }
+        p.setSofaData(byteArrayOf(1))
+        p.mode = SpatialAudioProcessor.MODE_HRTF
+        p.configure(stereoFloat)
+        assertEquals(HrtfStatus.ACTIVE, p.hrtfStatus)
+
+        p.queueInput(floats(0.2f, -0.2f))
+        p.getOutput()
+
+        assertEquals(HrtfStatus.FAILED, p.hrtfStatus)
+        p.reset()
+    }
+
+
+    @Test
+    fun masteringDynamics_isStereoLinkedAndReducesPeaks() {
+        val p = MasteringDynamicsAudioProcessor()
+        p.configure(stereoFloat)
+        p.enabled = true
+        p.thresholdDb = -18f
+        p.ratio = 4f
+        p.attackMs = 2f
+        p.releaseMs = 100f
+        p.kneeDb = 0f
+        p.mix = 1f
+        val values = FloatArray(441 * 2) { 0.8f }
+        p.queueInput(floats(*values))
+        val output = readFloats(p.getOutput())
+        assertTrue(output[output.size - 2] < 0.8f)
+        assertEquals(output[output.size - 2], output[output.size - 1], 1e-6f)
+        assertTrue(p.gainReductionDb < 0f)
+        p.reset()
+    }
+
+    @Test
+    fun masteringDynamics_disabledIsExactPassthrough() {
+        val p = MasteringDynamicsAudioProcessor()
+        p.configure(stereoFloat)
+        val values = floatArrayOf(0.2f, -0.7f, 0.4f, -0.1f)
+        p.queueInput(floats(*values))
+        assertArrayEquals(values, readFloats(p.getOutput()), 0f)
+        p.reset()
     }
 
     // --- SpatialAudioProcessor ---
@@ -429,6 +552,20 @@ class AudioProcessorsTest {
     }
 
     @Test
+    fun spatial_surround_addsShortCrossChannelEarlyReflection() {
+        val p = SpatialAudioProcessor().apply { mode = SpatialAudioProcessor.MODE_SURROUND }
+        p.configure(stereoFloat)
+        val frames = 1200
+        val input = FloatArray(frames * 2)
+        input[0] = 0.5f // left-only impulse
+        p.queueInput(floats(*input))
+        val out = readFloats(p.getOutput())
+        val reflectedRight = out[926 * 2 + 1]
+        assertTrue("surround should create a short cross-channel reflection", reflectedRight > 0.005f)
+        assertTrue(out.all { it.isFinite() })
+    }
+
+    @Test
     fun spatial_surround_reservesHeadroomForRoomEcho() {
         val p = SpatialAudioProcessor()
         p.mode = SpatialAudioProcessor.MODE_SURROUND
@@ -693,6 +830,62 @@ class AudioProcessorsTest {
         assertTrue("boosted rms ${rms(out)} vs flat ${rms(flat)}", rms(out) > rms(flat) * 1.5f)
     }
 
+    @Test
+    fun liveEqToneAndReverbChangesRampBackToExactPassthrough() {
+        AudioBypassBridge.masterEffectsEnabled = true
+        AudioBypassBridge.abBypass = false
+        val monoFloat = AudioProcessor.AudioFormat(44100, 1, C.ENCODING_PCM_FLOAT)
+        val signal = FloatArray(441) { i ->
+            (0.10 * sin(2.0 * PI * 220.0 * i / 44100.0)).toFloat()
+        }
+
+        val tone = ToneAudioProcessor().apply {
+            bassDb = 6f
+            configure(monoFloat)
+            queueInput(floats(*signal))
+            getOutput()
+            bassDb = 0f
+        }
+        repeat(2) {
+            tone.queueInput(floats(*signal))
+            tone.getOutput()
+        }
+        tone.queueInput(floats(*signal))
+        assertArrayEquals(signal, readFloats(tone.getOutput()), 0f)
+        tone.reset()
+
+        val gains = FloatArray(EqualizerAudioProcessor.BAND_COUNT).apply { this[5] = 10f }
+        val equalizer = EqualizerAudioProcessor().apply {
+            bandGainsDb = gains
+            configure(monoFloat)
+            queueInput(floats(*signal))
+            getOutput()
+            bandGainsDb = FloatArray(EqualizerAudioProcessor.BAND_COUNT)
+        }
+        repeat(2) {
+            equalizer.queueInput(floats(*signal))
+            equalizer.getOutput()
+        }
+        equalizer.queueInput(floats(*signal))
+        assertArrayEquals(signal, readFloats(equalizer.getOutput()), 0f)
+        equalizer.reset()
+
+        val reverb = ReverbAudioProcessor().apply {
+            wetMix = 0.6f
+            configure(monoFloat)
+            queueInput(floats(*signal))
+            getOutput()
+            wetMix = 0f
+        }
+        repeat(2) {
+            reverb.queueInput(floats(*signal))
+            reverb.getOutput()
+        }
+        reverb.queueInput(floats(*signal))
+        assertArrayEquals(signal, readFloats(reverb.getOutput()), 0f)
+        reverb.reset()
+    }
+
     // --- PCM16 encode ---
 
     @Test
@@ -785,4 +978,65 @@ class AudioProcessorsTest {
         override val displayName: String get() = "Identity (test)"
         override fun enhance(samples: FloatArray): FloatArray = samples
     }
+
+    @Test
+    fun hrtfAdvancedControlsReachTheRendererAndHeadYawCompensatesAzimuth() {
+        lateinit var renderer: FakeHrtfRenderer
+        val p = SpatialAudioProcessor { _, _ ->
+            FakeHrtfRenderer().also { renderer = it }
+        }
+        p.setSofaData(byteArrayOf(1))
+        p.mode = SpatialAudioProcessor.MODE_HRTF
+        p.hrtfAzimuth = 30f
+        p.headYawDegrees = 10f
+        p.hrtfElevation = 12f
+        p.hrtfDistanceMeters = 2f
+        p.hrtfItdScale = 1.1f
+        p.hrtfRoomWet = 0.2f
+        p.hrtfRoomSize = 0.8f
+        p.configure(monoFloat)
+        p.queueInput(floats(*FloatArray(512) { 0.15f }))
+        val output = readFloats(p.getOutput())
+        assertEquals(512 * 2, output.size)
+        assertEquals(20f, renderer.angles.last(), 0.001f)
+        assertEquals(12f, renderer.lastElevation, 0.001f)
+        assertEquals(2f, renderer.lastDistance, 0.001f)
+        assertEquals(1.1f, renderer.lastItdScale, 0.001f)
+        assertEquals(0.2f, renderer.lastWet, 0.001f)
+        assertEquals(0.8f, renderer.lastRoomSize, 0.001f)
+        p.reset()
+    }
+
+    @Test
+    fun crossfeedIntroducesOnlyAQuietDelayedOppositeChannelSignal() {
+        val dry = SpatialAudioProcessor()
+        dry.configure(stereoFloat)
+        val input = FloatArray(480 * 2) { index -> if (index % 2 == 0) 0.4f else 0f }
+        dry.queueInput(floats(*input))
+        val dryOut = readFloats(dry.getOutput())
+        assertTrue(dryOut.filterIndexed { index, _ -> index % 2 == 1 }.all { it == 0f })
+        dry.reset()
+
+        val wet = SpatialAudioProcessor()
+        wet.crossfeedAmount = 1f
+        wet.configure(stereoFloat)
+        wet.queueInput(floats(*input))
+        val wetOut = readFloats(wet.getOutput())
+        val right = wetOut.filterIndexed { index, _ -> index % 2 == 1 }
+        assertTrue(right.any { it > 0.001f })
+        assertTrue(wetOut.all { it.isFinite() })
+
+        wet.crossfeedAmount = 0f
+        wet.queueInput(floats(*FloatArray(240 * 2)))
+        assertArrayEquals(FloatArray(240 * 2), readFloats(wet.getOutput()), 1e-7f)
+        wet.crossfeedAmount = 1f
+        wet.queueInput(floats(*FloatArray(240 * 2)))
+        assertArrayEquals(
+            FloatArray(240 * 2),
+            readFloats(wet.getOutput()),
+            1e-7f
+        )
+        wet.reset()
+    }
+
 }
