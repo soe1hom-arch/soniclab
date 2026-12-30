@@ -39,8 +39,6 @@ constexpr float kPanAssistAmount = 0.35f;
 // Parameter reverb Schroeder stereo.
 constexpr float kReverbSendGain = 0.32f;
 constexpr float kReverbWetScale = 0.75f;
-constexpr float kReverbFeedback = 0.78f;
-constexpr float kReverbDamping = 0.35f;
 constexpr float kAllpassFeedback = 0.50f;
 
 constexpr float kMaxDelaySeconds = 0.010f;
@@ -98,12 +96,16 @@ struct BinauralEngine {
     float lastAzimuth = 10000.0f;
     float lastElevation = 10000.0f;
     float lastDistance = -1.0f;
+    float lastItdScale = -1.0f;
 
     int filterTransitionRemaining = 0;
     float filterRamp = 0.0f;
 
     float dryGain = kDefaultDryGain;
     float hrtfWetGain = kDefaultHrtfWetGain;
+    float smoothedReverbWet = 0.12f;
+    float smoothedRoomFeedback = 0.75f;
+    float smoothedRoomDamping = 0.325f;
 
     float bassCoefficient = 0.015f;
     float delaySmoothing = 0.004f;
@@ -194,7 +196,8 @@ bool updateFilter(
     BinauralEngine &engine,
     float azimuthDegrees,
     float elevationDegrees,
-    float distanceMeters
+    float distanceMeters,
+    float itdScale
 ) {
     if (engine.sofa == nullptr || engine.filterLength <= 0) {
         return false;
@@ -202,7 +205,8 @@ bool updateFilter(
 
     if (!std::isfinite(azimuthDegrees) ||
         !std::isfinite(elevationDegrees) ||
-        !std::isfinite(distanceMeters)) {
+        !std::isfinite(distanceMeters) ||
+        !std::isfinite(itdScale)) {
         return false;
     }
 
@@ -217,6 +221,7 @@ bool updateFilter(
         0.40f,
         3.00f
     );
+    const float safeItdScale = std::clamp(itdScale, 0.80f, 1.20f);
 
     const float azimuthDiff = std::fabs(
         std::remainder(azimuth - engine.lastAzimuth, 360.0f)
@@ -224,7 +229,8 @@ bool updateFilter(
 
     if (azimuthDiff < kAngleChangeThreshold &&
         std::fabs(elevation - engine.lastElevation) < kAngleChangeThreshold &&
-        std::fabs(distance - engine.lastDistance) < 0.010f) {
+        std::fabs(distance - engine.lastDistance) < 0.010f &&
+        std::fabs(safeItdScale - engine.lastItdScale) < 0.001f) {
         return true;
     }
 
@@ -270,13 +276,21 @@ bool updateFilter(
 
     // The bundled SOFA Data.Delay values are in samples; libmysofa
     // resamples those values along with the impulse responses.
-    engine.targetDelayLeftSamples = std::clamp(delayLSamples, 0.0f, maxDelaySamples);
-
-    engine.targetDelayRightSamples = std::clamp(delayRSamples, 0.0f, maxDelaySamples);
+    // Approximate head-width personalization by scaling only the interaural
+    // time difference (ITD), preserving the pair's mean propagation delay.
+    const float meanDelay = 0.5f * (delayLSamples + delayRSamples);
+    const float halfDifference = 0.5f * (delayLSamples - delayRSamples) * safeItdScale;
+    engine.targetDelayLeftSamples = std::clamp(
+        meanDelay + halfDifference, 0.0f, maxDelaySamples
+    );
+    engine.targetDelayRightSamples = std::clamp(
+        meanDelay - halfDifference, 0.0f, maxDelaySamples
+    );
 
     engine.lastAzimuth = azimuth;
     engine.lastElevation = elevation;
     engine.lastDistance = distance;
+    engine.lastItdScale = safeItdScale;
 
     engine.filterTransitionRemaining = engine.filterLength;
 
@@ -369,10 +383,21 @@ void processReverb(
     float spatialL,
     float spatialR,
     float reverbWet,
+    float roomSize,
     float &left,
     float &right
 ) {
-    const float sendScale = (reverbWet > 0.0f) ? kReverbSendGain : 0.0f;
+    const float safeRoomSize = std::clamp(roomSize, 0.0f, 1.0f);
+    const float roomFeedbackTarget = 0.60f + safeRoomSize * 0.30f;
+    const float roomDampingTarget = 0.45f - safeRoomSize * 0.25f;
+    // Smooth room and wet controls to avoid parameter zipper noise on the audio thread.
+    engine.smoothedRoomFeedback += 0.0015f * (roomFeedbackTarget - engine.smoothedRoomFeedback);
+    engine.smoothedRoomDamping += 0.0015f * (roomDampingTarget - engine.smoothedRoomDamping);
+    engine.smoothedReverbWet += 0.0020f * (reverbWet - engine.smoothedReverbWet);
+    const float smoothWet = engine.smoothedReverbWet;
+    const float roomFeedback = engine.smoothedRoomFeedback;
+    const float roomDamping = engine.smoothedRoomDamping;
+    const float sendScale = (smoothWet > 0.0005f) ? kReverbSendGain : 0.0f;
     const float sendL = spatialL * sendScale;
     const float sendR = spatialR * sendScale;
 
@@ -383,14 +408,14 @@ void processReverb(
         sumL += processComb(
             engine.reverb.combL[i],
             sendL,
-            kReverbFeedback,
-            kReverbDamping
+            roomFeedback,
+            roomDamping
         );
         sumR += processComb(
             engine.reverb.combR[i],
             sendR,
-            kReverbFeedback,
-            kReverbDamping
+            roomFeedback,
+            roomDamping
         );
     }
 
@@ -411,11 +436,11 @@ void processReverb(
         );
     }
 
-    if (reverbWet > 0.0f) {
+    if (smoothWet > 0.0005f) {
         const float crossL = sumL * 0.70f + sumR * 0.30f;
         const float crossR = sumR * 0.70f + sumL * 0.30f;
 
-        const float wetScale = reverbWet * kReverbWetScale;
+        const float wetScale = smoothWet * kReverbWetScale;
         left += crossL * wetScale;
         right += crossR * wetScale;
     }
@@ -443,6 +468,7 @@ void processOne(
     BinauralEngine &engine,
     float rawInput,
     float reverbWet,
+    float roomSize,
     float azimuthRadians,
     float &left,
     float &right
@@ -534,6 +560,7 @@ void processOne(
         hrtfLeft,
         hrtfRight,
         reverbWet,
+        roomSize,
         left,
         right
     );
@@ -658,7 +685,8 @@ Java_com_soniclab_player_HrtfSpatialEngine_00024Companion_nativeCreate(
             *engine,
             0.0f,
             0.0f,
-            kBaseDistanceMeters
+            kBaseDistanceMeters,
+            1.0f
         )) {
         LOGE("SOFA loaded but initial HRTF filter query failed");
         return 0;
@@ -690,7 +718,10 @@ Java_com_soniclab_player_HrtfSpatialEngine_00024Companion_nativeProcess(
     jint frames,
     jfloat azimuthDegrees,
     jfloat elevationDegrees,
-    jfloat reverbWet
+    jfloat reverbWet,
+    jfloat distanceMeters,
+    jfloat roomSize,
+    jfloat itdScale
 ) {
     auto *engine = asEngine(handle);
 
@@ -736,13 +767,23 @@ Java_com_soniclab_player_HrtfSpatialEngine_00024Companion_nativeProcess(
     const float safeElevation = std::isfinite(elevationDegrees) ? elevationDegrees : 0.0f;
     const float reverbAmount = std::isfinite(reverbWet)
         ? std::clamp(reverbWet, 0.0f, 0.45f)
-        : 0.25f;
+        : 0.15f;
+    const float safeDistance = std::isfinite(distanceMeters)
+        ? std::clamp(distanceMeters, 0.40f, 3.00f)
+        : kBaseDistanceMeters;
+    const float safeRoomSize = std::isfinite(roomSize)
+        ? std::clamp(roomSize, 0.0f, 1.0f)
+        : 0.5f;
+    const float safeItdScale = std::isfinite(itdScale)
+        ? std::clamp(itdScale, 0.80f, 1.20f)
+        : 1.0f;
 
     if (!updateFilter(
             *engine,
             safeAzimuth,
             safeElevation,
-            kBaseDistanceMeters
+            safeDistance,
+            safeItdScale
         )) {
         env->ReleaseFloatArrayElements(
             input,
@@ -769,6 +810,7 @@ Java_com_soniclab_player_HrtfSpatialEngine_00024Companion_nativeProcess(
             *engine,
             inputData[frame],
             reverbAmount,
+            safeRoomSize,
             azimuthRadians,
             left,
             right
