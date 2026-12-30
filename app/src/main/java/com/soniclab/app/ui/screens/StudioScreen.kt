@@ -272,6 +272,25 @@ fun StudioScreen(container: AppContainer, uri: String? = null, title: String? = 
             ToolActionRow(pickedUri != null && !working, Icons.Rounded.ContentCut, "Cut", "Ekspor 30 detik pertama", vm::cut)
         }
 
+        SectionCard("Restorasi Audio · DSP") {
+            Text(
+                "Spectral Noise Reduction bukan AI. Ambil profil noise dari 0,5 detik pertama; letakkan bagian noise-only (mis. dengung kipas/room tone) di awal file. Hindari materi musik atau vokal pada bagian profil.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            ToolSliderRow(
+                enabled = pickedUri != null && !working,
+                icon = Icons.Rounded.MicOff,
+                title = "Pengurangan Noise",
+                valueText = "${vm.noiseReductionDb.toInt()} dB",
+                subtitle = "0–24 dB · noise profile 500 ms · stereo-linked mask",
+                value = vm.noiseReductionDb,
+                valueRange = 0f..24f,
+                onValueChange = vm::setNoiseReduction,
+                onRun = vm::spectralDenoise
+            )
+        }
+
         SectionCard("DSP Engine") {
             ToolActionRow(
                 pickedUri != null && pickedUri2 != null && !working,
