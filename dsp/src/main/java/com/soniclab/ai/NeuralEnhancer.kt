@@ -26,4 +26,13 @@ class NeuralEnhancer internal constructor() : AiEnhancer {
         get() = fallback.displayName
 
     override fun enhance(samples: FloatArray): FloatArray = fallback.enhance(samples)
+
+    override fun enhanceInterleaved(samples: FloatArray, channelCount: Int): FloatArray =
+        fallback.enhanceInterleaved(samples, channelCount)
+
+    override fun enhanceInterleaved(
+        samples: FloatArray,
+        channelCount: Int,
+        sampleRateHz: Int
+    ): FloatArray = fallback.enhanceInterleaved(samples, channelCount, sampleRateHz)
 }
