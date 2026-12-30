@@ -24,7 +24,7 @@ import kotlin.math.roundToInt
  *
  * Sebuah preset hanya mengatur bagian yang dimilikinya:
  * - [Preset.bandGainsMb] -> 10-band peaking EQ (mB -> dB),
- * - [Preset.bassStrength] 0..1000 -> bass low-shelf 0..+8 dB,
+ * - [Preset.bassStrength] 0..1000 -> bass low-shelf 0..+6 dB,
  * - [Preset.loudnessBoostDb] -> gain dasar per lagu.
  *
  * Reverb, 3D, 8D, HRTF, dan Surround dimiliki bagian menunya sendiri dan tidak
@@ -57,7 +57,7 @@ class EffectsController {
         preset.bandGainsMb.forEach { (band, gainMb) ->
             AudioEqualizerBridge.setBandGain(band, gainMb)
         }
-        // Bass: 0..1000 -> 0..+8 dB low-shelf.
+        // Bass: 0..1000 -> 0..+6 dB low-shelf, matching AudioToneBridge.
         AudioToneBridge.bassDb = (preset.bassStrength.coerceIn(0, 1000) / 1000f) * BASS_MAX_DB
         // The boost lives in baseGainDb so system toggles (auto-normalize,
         // Direct mode) never wipe it.
@@ -124,7 +124,7 @@ class EffectsController {
 
     companion object {
         private const val EqualizerBandCount = 10
-        private const val BASS_MAX_DB = 8f
+        private const val BASS_MAX_DB = 6f
         private const val VIRT_MAX_WIDTH = 0.8f
     }
 }
