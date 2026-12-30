@@ -140,6 +140,30 @@ class MediaCodecAudioToolkit(private val context: Context) : AudioToolkit {
             }
         }
 
+    override suspend fun spectralDenoise(
+        uri: Uri,
+        outputPath: String,
+        reductionDb: Float,
+        profileDurationMs: Int,
+        onProgress: (Float) -> Unit
+    ): ToolkitResult = withContext(Dispatchers.IO) {
+        try {
+            val decoded = decodePcmBytes(uri, startMs = null, endMs = null, onProgress = { onProgress(it * 0.15f) })
+            val data = PcmProcessor.toPcmData(decoded.pcmBytes, decoded.sampleRate, decoded.channels)
+            val cleaned = PcmProcessor.spectralDenoise(
+                data,
+                reductionDb = reductionDb,
+                profileDurationMs = profileDurationMs,
+                onProgress = { onProgress(0.15f + it * 0.80f) }
+            )
+            writeWavFile(outputPath, cleaned)
+            onProgress(1f)
+            ToolkitResult.Success(outputPath)
+        } catch (e: Exception) {
+            ToolkitResult.Failure("Spectral denoise failed: ${e.message}", e)
+        }
+    }
+
     override suspend fun reverse(uri: Uri, outputPath: String, onProgress: (Float) -> Unit): ToolkitResult =
         withContext(Dispatchers.IO) {
             try {
