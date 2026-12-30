@@ -20,7 +20,7 @@ import androidx.media3.session.MediaSessionService
 
 /**
  * Foreground playback service. Owns the ExoPlayer + MediaSession and injects
- * the real-time DSP chain (balance → gain → EQ → tone → reverb → AI enhance
+ * the real-time DSP chain (balance → gain → EQ → tone → reverb → DSP/AI leveler
  * → spatial → limiter) into the audio sink.
  *
  * When [DirectOutputBridge.enabled] is on the player is rebuilt without any
@@ -62,6 +62,7 @@ class PlaybackService : MediaSessionService() {
                     AudioReverbBridge.processor,
                     AudioEnhanceBridge.processor,
                     AudioSpatialBridge.processor,
+                    AudioMasteringBridge.processor,
                     AudioLimiterBridge.processor
                 )
             ).apply {
