@@ -10,7 +10,7 @@ import com.soniclab.ai.AiEnhancer
 /**
  * Single-process bridge between the app and the [PlaybackService]'s audio
  * pipeline. The service reads [processor]; the app sets [enhancer] and
- * toggles [enabled] from the AI Enhance setting.
+ * toggles [enabled] from the DSP/AI enhancement setting.
  */
 object AudioEnhanceBridge {
     val processor = EnhanceAudioProcessor()
