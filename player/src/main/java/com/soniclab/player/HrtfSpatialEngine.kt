@@ -10,6 +10,21 @@ internal interface HrtfRenderer {
         reverbWet: Float
     ): Boolean
 
+    /** Extended renderer controls. Test/fallback renderers may use the legacy implementation. */
+    fun processAdvanced(
+        input: FloatArray,
+        output: FloatArray,
+        frames: Int,
+        azimuthDegrees: Float,
+        elevationDegrees: Float,
+        reverbWet: Float,
+        distanceMeters: Float,
+        roomSize: Float,
+        itdScale: Float
+    ): Boolean = process(
+        input, output, frames, azimuthDegrees, elevationDegrees, reverbWet
+    )
+
     fun release()
 }
 
@@ -38,7 +53,31 @@ internal class HrtfSpatialEngine private constructor(
         }
         return nativeProcess(
             currentHandle, input, output, frames,
-            azimuthDegrees, elevationDegrees, reverbWet
+            azimuthDegrees, elevationDegrees, reverbWet,
+            1.0f, 0.5f, 1.0f
+        )
+    }
+
+    @Synchronized
+    override fun processAdvanced(
+        input: FloatArray,
+        output: FloatArray,
+        frames: Int,
+        azimuthDegrees: Float,
+        elevationDegrees: Float,
+        reverbWet: Float,
+        distanceMeters: Float,
+        roomSize: Float,
+        itdScale: Float
+    ): Boolean {
+        val currentHandle = handle
+        if (currentHandle == 0L || frames <= 0 || input.size < frames || output.size < frames * 2) {
+            return false
+        }
+        return nativeProcess(
+            currentHandle, input, output, frames,
+            azimuthDegrees, elevationDegrees, reverbWet,
+            distanceMeters, roomSize, itdScale
         )
     }
 
@@ -99,7 +138,10 @@ internal class HrtfSpatialEngine private constructor(
             frames: Int,
             azimuthDegrees: Float,
             elevationDegrees: Float,
-            reverbWet: Float
+            reverbWet: Float,
+            distanceMeters: Float,
+            roomSize: Float,
+            itdScale: Float
         ): Boolean
         private external fun nativeDestroy(handle: Long)
     }
