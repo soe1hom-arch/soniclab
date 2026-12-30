@@ -80,8 +80,8 @@ class Fft(size: Int) {
         transform(real, imag)
         for (i in 0 until n) {
             imag[i] = -imag[i]
-            real[i] /= n
-            imag[i] /= n
+            real[i] /= n.toFloat()
+            imag[i] /= n.toFloat()
         }
     }
 
