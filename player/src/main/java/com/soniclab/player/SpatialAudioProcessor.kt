@@ -14,6 +14,14 @@ import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.sin
 
+enum class HrtfStatus {
+    OFF,
+    PENDING,
+    ACTIVE,
+    UNAVAILABLE,
+    FAILED
+}
+
 class SpatialAudioProcessor internal constructor(
     private val hrtfFactory: (Int, ByteArray) -> HrtfRenderer?
 ) : PcmAudioProcessor() {
@@ -33,8 +41,26 @@ class SpatialAudioProcessor internal constructor(
                 surround = value == MODE_SURROUND
                 hrtf = value == MODE_HRTF ||
                     value == MODE_HRTF_8D
+                setHrtfStatus(if (hrtf) HrtfStatus.PENDING else HrtfStatus.OFF)
+            } else {
+                // Manual/custom modes do not run the HRTF renderer.
+                setHrtfStatus(HrtfStatus.OFF)
             }
         }
+
+    @Volatile
+    var hrtfStatus: HrtfStatus = HrtfStatus.OFF
+        private set
+
+    /** Optional observer used to refresh the UI when native HRTF changes state. */
+    @Volatile
+    var onHrtfStatusChanged: ((HrtfStatus) -> Unit)? = null
+
+    private fun setHrtfStatus(status: HrtfStatus) {
+        if (hrtfStatus == status) return
+        hrtfStatus = status
+        onHrtfStatusChanged?.invoke(status)
+    }
 
     @Volatile
     var spatial3d: Boolean = false
@@ -55,6 +81,40 @@ class SpatialAudioProcessor internal constructor(
     var hrtfAzimuth: Float = 0f
 
     @Volatile
+    var hrtfElevation: Float = 0f
+
+    @Volatile
+    var hrtfDistanceMeters: Float = 1.0f
+
+    /** Approximate head-width fit: scales interaural time difference, not the SOFA filters. */
+    @Volatile
+    var hrtfItdScale: Float = 1.0f
+
+    /** Head yaw reported by a compatible headphone TYPE_HEAD_TRACKER sensor. */
+    @Volatile
+    var headYawDegrees: Float = 0f
+
+    @Volatile
+    var hrtfRoomWet: Float = 0.12f
+
+    @Volatile
+    var hrtfRoomSize: Float = 0.5f
+
+    /** 0..1; subtle low-frequency delayed opposite-channel feed. */
+    @Volatile
+    var crossfeedAmount: Float = 0f
+        set(value) {
+            val previous = field
+            field = value.coerceIn(0f, 1f)
+            if (previous > 0.001f && field <= 0.001f) {
+                crossfeedResetPending = true
+            }
+        }
+
+    @Volatile
+    private var crossfeedResetPending = false
+
+    @Volatile
     var widthStrength: Float = DEFAULT_WIDTH_STRENGTH
 
     @Volatile
@@ -71,8 +131,17 @@ class SpatialAudioProcessor internal constructor(
 
     private var reverb: RoomReverb? = null
     private var bassState = 0f
+    private var sideLowState = 0f
+    private var sideLowInitialized = false
     private var lpL = 0f
     private var lpR = 0f
+    private var crossfeedLowL = 0f
+    private var crossfeedLowR = 0f
+    private var crossfeedDelayL = FloatArray(0)
+    private var crossfeedDelayR = FloatArray(0)
+    private var crossfeedWrite = 0
+    private var crossfeedReadOffset = 0
+    private var crossfeedLowpassCoefficient = 0f
 
     private val hrtfLock = Any()
 
@@ -97,6 +166,7 @@ class SpatialAudioProcessor internal constructor(
             sofaData = data
             releaseHrtfLocked()
             hrtfInitAttempted = false
+            setHrtfStatus(if (hrtf) HrtfStatus.PENDING else HrtfStatus.OFF)
         }
         Log.i(
             "SonicLabHRTF",
@@ -118,6 +188,8 @@ class SpatialAudioProcessor internal constructor(
 
     override fun isEffectActive(): Boolean {
         return hrtf ||
+            crossfeedAmount > 0.001f ||
+            crossfeedResetPending ||
             spatial3d ||
             spatial8d ||
             surround ||
@@ -143,6 +215,12 @@ class SpatialAudioProcessor internal constructor(
                     duplicateMono(input, out, frames)
                 }
             }
+        }
+
+        if (crossfeedAmount > 0.001f && outputChannels == 2) {
+            processCrossfeed(out, frames)
+        } else if (crossfeedResetPending) {
+            resetCrossfeedState()
         }
 
         val plain3d = spatial3d && !spatial8d && !surround && !hrtf
@@ -177,6 +255,7 @@ class SpatialAudioProcessor internal constructor(
         synchronized(hrtfLock) {
             releaseHrtfLocked()
             hrtfInitAttempted = false
+            setHrtfStatus(if (hrtf) HrtfStatus.PENDING else HrtfStatus.OFF)
             if (hrtf) initHrtfLocked()
         }
     }
@@ -189,6 +268,7 @@ class SpatialAudioProcessor internal constructor(
         synchronized(hrtfLock) {
             releaseHrtfLocked()
             hrtfInitAttempted = false
+            setHrtfStatus(if (hrtf) HrtfStatus.PENDING else HrtfStatus.OFF)
         }
     }
 
@@ -203,13 +283,16 @@ class SpatialAudioProcessor internal constructor(
     private fun initHrtfLocked() {
         if (hrtfEngines != null || hrtfInitAttempted) return
         hrtfInitAttempted = true
+        setHrtfStatus(HrtfStatus.PENDING)
         if (inputChannels !in 1..2) {
             Log.e("SonicLabHRTF", "HRTF_UNSUPPORTED_CHANNELS: $inputChannels")
+            setHrtfStatus(HrtfStatus.UNAVAILABLE)
             return
         }
         val data = sofaData
         if (data == null || data.isEmpty()) {
             Log.e("SonicLabHRTF", "SOFA_NOT_AVAILABLE: packaged asset bytes were not supplied")
+            setHrtfStatus(HrtfStatus.UNAVAILABLE)
             return
         }
 
@@ -228,9 +311,11 @@ class SpatialAudioProcessor internal constructor(
             left?.release()
             right?.release()
             Log.e("SonicLabHRTF", "HRTF initialization incomplete")
+            setHrtfStatus(HrtfStatus.FAILED)
             return
         }
         hrtfEngines = HrtfEngines(left, right)
+        setHrtfStatus(HrtfStatus.ACTIVE)
         Log.i("SonicLabHRTF", "HRTF_READY=true sampleRate=$sampleRateHz sofaBytes=${data.size}")
     }
 
@@ -239,7 +324,11 @@ class SpatialAudioProcessor internal constructor(
         out: FloatArray,
         frames: Int
     ) {
-        val width = 1f + widthStrength.coerceIn(0f, 1f) * SIMPLE_3D_WIDTH_MAX
+        val strength = widthStrength.coerceIn(0f, 1f)
+        // Keep low-frequency image stable while widening upper side information.
+        val lowWidth = 1f + strength * 0.18f
+        val highWidth = 1f + strength * SIMPLE_3D_WIDTH_MAX
+        val lowCoef = (1.0 - exp(-2.0 * PI * WIDTH_LOW_CROSSOVER_HZ / sampleRateHz.coerceAtLeast(1))).toFloat()
 
         if (inputChannels == 1) {
             duplicateMono(input, out, frames)
@@ -248,15 +337,20 @@ class SpatialAudioProcessor internal constructor(
 
         var inputIndex = 0
         var outputIndex = 0
-
         repeat(frames) {
             val left = input[inputIndex++]
             val right = input[inputIndex++]
-
             val mid = (left + right) * 0.5f
             val side = (left - right) * 0.5f
-            out[outputIndex++] = mid + side * width
-            out[outputIndex++] = mid - side * width
+            if (!sideLowInitialized) {
+                sideLowState = side
+                sideLowInitialized = true
+            } else {
+                sideLowState += lowCoef * (side - sideLowState)
+            }
+            val widenedSide = sideLowState * lowWidth + (side - sideLowState) * highWidth
+            out[outputIndex++] = mid + widenedSide
+            out[outputIndex++] = mid - widenedSide
         }
     }
 
@@ -291,28 +385,30 @@ class SpatialAudioProcessor internal constructor(
 
             // Negasikan agar arah putaran searah jarum jam (Depan -> Kanan -> Belakang -> Kiri),
             // sesuai konvensi libmysofa (+ = kiri, - = kanan).
-            val azimuth = if (spatial8d) {
+            val worldAzimuth = if (spatial8d) {
                 -((phase / (2.0 * PI)) * 360.0).toFloat()
             } else {
                 hrtfAzimuth
             }
+            // A world-fixed source moves in the opposite direction to head yaw.
+            val azimuth = normalizeAzimuth(worldAzimuth - headYawDegrees)
 
-            val okLeft = engines.left.process(
+            val okLeft = safeHrtfProcess(
+                renderer = engines.left,
                 input = leftChunk,
                 output = leftStereoChunk,
                 frames = n,
-                azimuthDegrees = azimuth + if (engines.right != null) STEREO_SOURCE_ANGLE else 0f,
-                elevationDegrees = 0f,
-                reverbWet = 0.15f
+                azimuthDegrees = azimuth + if (engines.right != null) STEREO_SOURCE_ANGLE else 0f
             )
-            val okRight = okLeft && (engines.right?.process(
-                input = rightChunk,
-                output = rightStereoChunk,
-                frames = n,
-                azimuthDegrees = azimuth - STEREO_SOURCE_ANGLE,
-                elevationDegrees = 0f,
-                reverbWet = 0.15f
-            ) ?: true)
+            val okRight = okLeft && (engines.right?.let { rightRenderer ->
+                safeHrtfProcess(
+                    renderer = rightRenderer,
+                    input = rightChunk,
+                    output = rightStereoChunk,
+                    frames = n,
+                    azimuthDegrees = azimuth - STEREO_SOURCE_ANGLE
+                )
+            } ?: true)
 
             if (!okLeft || !okRight) {
                 synchronized(hrtfLock) {
@@ -320,6 +416,7 @@ class SpatialAudioProcessor internal constructor(
                         Log.e("SonicLabHRTF", "HRTF_PROCESSING_FAILED; falling back")
                         releaseHrtfLocked()
                         hrtfInitAttempted = true
+                        setHrtfStatus(HrtfStatus.FAILED)
                     }
                 }
                 passThrough(input, out, start, frames)
@@ -337,6 +434,86 @@ class SpatialAudioProcessor internal constructor(
             if (spatial8d) phase = (phase + step * n) % (2.0 * PI)
             start += n
         }
+    }
+
+    private fun normalizeAzimuth(value: Float): Float {
+        var result = value % 360f
+        if (result > 180f) result -= 360f
+        if (result < -180f) result += 360f
+        return result
+    }
+
+    /**
+     * Conservative headphone crossfeed: a low-passed, sub-millisecond copy
+     * of each channel is mixed into the opposite ear. It is deliberately
+     * subtle and level-normalized so it does not inflate loudness.
+     */
+    private fun resetCrossfeedState() {
+        crossfeedDelayL.fill(0f)
+        crossfeedDelayR.fill(0f)
+        crossfeedWrite = 0
+        crossfeedLowL = 0f
+        crossfeedLowR = 0f
+        crossfeedResetPending = false
+    }
+
+    private fun processCrossfeed(out: FloatArray, frames: Int) {
+        val leftBuffer = crossfeedDelayL
+        val rightBuffer = crossfeedDelayR
+        if (leftBuffer.isEmpty() || rightBuffer.isEmpty()) return
+
+        val amount = crossfeedAmount.coerceIn(0f, 1f)
+        val crossGain = 0.24f * amount
+        val dryGain = 1f / (1f + crossGain)
+        var write = crossfeedWrite
+        val delay = crossfeedReadOffset
+        val coefficient = crossfeedLowpassCoefficient
+
+        repeat(frames) { frame ->
+            val index = frame * 2
+            val left = out[index]
+            val right = out[index + 1]
+            crossfeedLowL += coefficient * (left - crossfeedLowL)
+            crossfeedLowR += coefficient * (right - crossfeedLowR)
+
+            leftBuffer[write] = crossfeedLowL
+            rightBuffer[write] = crossfeedLowR
+            val read = (write - delay + leftBuffer.size) % leftBuffer.size
+            val delayedLeft = leftBuffer[read]
+            val delayedRight = rightBuffer[read]
+
+            out[index] = left * dryGain + delayedRight * crossGain * dryGain
+            out[index + 1] = right * dryGain + delayedLeft * crossGain * dryGain
+            write++
+            if (write >= leftBuffer.size) write = 0
+        }
+        crossfeedWrite = write
+    }
+
+    private fun safeHrtfProcess(
+        renderer: HrtfRenderer,
+        input: FloatArray,
+        output: FloatArray,
+        frames: Int,
+        azimuthDegrees: Float
+    ): Boolean = try {
+        renderer.processAdvanced(
+            input = input,
+            output = output,
+            frames = frames,
+            azimuthDegrees = azimuthDegrees,
+            elevationDegrees = hrtfElevation.coerceIn(-45f, 45f),
+            reverbWet = hrtfRoomWet.coerceIn(0f, 0.45f),
+            distanceMeters = hrtfDistanceMeters.coerceIn(0.4f, 3f),
+            roomSize = hrtfRoomSize.coerceIn(0f, 1f),
+            itdScale = hrtfItdScale.coerceIn(0.8f, 1.2f)
+        )
+    } catch (error: Exception) {
+        Log.e("SonicLabHRTF", "HRTF renderer threw while processing", error)
+        false
+    } catch (error: LinkageError) {
+        Log.e("SonicLabHRTF", "HRTF native renderer became unavailable", error)
+        false
     }
 
     private fun passThrough(
@@ -469,58 +646,41 @@ class SpatialAudioProcessor internal constructor(
         frames: Int,
         widen: Boolean
     ) {
-        val width = 1f + widthStrength.coerceIn(0f, 1f) * WIDTH_MAX
+        val strength = widthStrength.coerceIn(0f, 1f)
+        val width = 1f + strength * WIDTH_MAX
         val midGain = 1f + (width - 1f) * PRESENCE_GUARD
-
-        if (inputChannels == 1) {
-            var inputIndex = 0
-            var outputIndex = 0
-
-            repeat(frames) {
-                val value = input[inputIndex++]
-
-                val echoLeft = readDelay(delayBufferL)
-                val echoRight = readDelay(delayBufferR)
-
-                val outLeft = value + echoLeft * ECHO_FEEDBACK
-                val outRight = value + echoRight * ECHO_FEEDBACK
-
-                delayBufferL[delayWritePos] = outLeft
-                delayBufferR[delayWritePos] = outRight
-
-                advanceDelayPosition()
-
-                out[outputIndex++] = outLeft
-                out[outputIndex++] = outRight
-            }
-
-            return
-        }
+        val wet = SURROUND_REFLECTION_MIX * (0.55f + strength * 0.45f)
 
         var inputIndex = 0
         var outputIndex = 0
-
         repeat(frames) {
-            val left = input[inputIndex++]
-            val right = input[inputIndex++]
+            val left: Float
+            val right: Float
+            if (inputChannels == 1) {
+                val mono = input[inputIndex++]
+                left = mono
+                right = mono
+            } else {
+                left = input[inputIndex++]
+                right = input[inputIndex++]
+            }
 
             val mid = (left + right) * 0.5f
             val side = (left - right) * 0.5f
+            val dryLeft = if (widen) mid * midGain + side * width else left
+            val dryRight = if (widen) mid * midGain - side * width else right
 
-            val widenedLeft =
-                if (widen) mid * midGain + side * width else left
-            val widenedRight =
-                if (widen) mid * midGain - side * width else right
+            // Short, cross-channel early reflections create spaciousness without
+            // the obvious 380 ms feedback echo used by the previous version.
+            val delayedLeft = readDelay(delayBufferL)
+            val delayedRight = readDelay(delayBufferR)
+            val reflectedLeft = delayedLeft * SURROUND_REFLECTION_GAIN + delayedRight * SURROUND_CROSS_GAIN
+            val reflectedRight = delayedRight * SURROUND_REFLECTION_GAIN + delayedLeft * SURROUND_CROSS_GAIN
+            val outLeft = dryLeft + reflectedLeft * wet
+            val outRight = dryRight + reflectedRight * wet
 
-            val echoLeft = readDelay(delayBufferL)
-            val echoRight = readDelay(delayBufferR)
-
-            val outLeft = widenedLeft + echoLeft * ECHO_FEEDBACK
-            val outRight = widenedRight + echoRight * ECHO_FEEDBACK
-
-            delayBufferL[delayWritePos] = outLeft
-            delayBufferR[delayWritePos] = outRight
-
+            delayBufferL[delayWritePos] = dryLeft
+            delayBufferR[delayWritePos] = dryRight
             advanceDelayPosition()
 
             out[outputIndex++] = outLeft
@@ -588,8 +748,25 @@ class SpatialAudioProcessor internal constructor(
 
         reverb = RoomReverb(sampleRateHz.coerceAtLeast(8000))
         bassState = 0f
+        sideLowState = 0f
+        sideLowInitialized = false
         lpL = 0f
         lpR = 0f
+
+        val safeRate = sampleRateHz.coerceAtLeast(8000)
+        val crossfeedDelaySamples = (safeRate * CROSSFEED_DELAY_SECONDS)
+            .toInt().coerceIn(1, safeRate / 500)
+        val crossfeedSize = crossfeedDelaySamples + 1
+        crossfeedDelayL = FloatArray(crossfeedSize)
+        crossfeedDelayR = FloatArray(crossfeedSize)
+        crossfeedReadOffset = crossfeedDelaySamples
+        crossfeedWrite = 0
+        crossfeedLowpassCoefficient = (1.0 - exp(
+            -2.0 * PI * CROSSFEED_CUTOFF_HZ / safeRate
+        )).toFloat().coerceIn(0f, 1f)
+        crossfeedLowL = 0f
+        crossfeedLowR = 0f
+        crossfeedResetPending = false
     }
 
     companion object {
@@ -612,8 +789,13 @@ class SpatialAudioProcessor internal constructor(
         private const val WIDTH_MAX = 1.8f
         private const val SIMPLE_3D_WIDTH_MAX = 0.5f
         private const val PRESENCE_GUARD = 0.35f
-        private const val ECHO_DELAY_SECONDS = 0.38f
-        private const val ECHO_FEEDBACK = 0.1f
+        private const val ECHO_DELAY_SECONDS = 0.021f
+        private const val WIDTH_LOW_CROSSOVER_HZ = 180.0
+        private const val SURROUND_REFLECTION_MIX = 0.28f
+        private const val SURROUND_REFLECTION_GAIN = 0.62f
+        private const val SURROUND_CROSS_GAIN = 0.24f
+        private const val CROSSFEED_DELAY_SECONDS = 0.00055f
+        private const val CROSSFEED_CUTOFF_HZ = 700.0
         private const val SPATIAL_OUTPUT_GAIN = 0.82f
         private const val SOFT_CLIP_THRESHOLD = 0.98f
 
