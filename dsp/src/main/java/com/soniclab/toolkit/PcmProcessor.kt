@@ -7,10 +7,12 @@ package com.soniclab.toolkit
 
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import com.soniclab.analyzer.Fft
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.log10
+import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -30,9 +32,10 @@ data class PcmData(
  * Pure-Kotlin PCM processing utilities powering the offline audio toolkit.
  *
  * All operations run entirely on-device: reverse, loudness normalization,
- * stereo-aware SOLA time-stretch (tempo change without pitch shift), pitch
- * shifting (stretch + windowed-sinc resample), vocal reduction (mid/side),
- * resampling and channel up/down-mixing. No FFmpeg binary is required.
+ * spectral noise reduction, stereo-aware SOLA time-stretch (tempo change
+ * without pitch shift), pitch shifting (stretch + windowed-sinc resample),
+ * vocal reduction (mid/side), resampling and channel up/down-mixing. No FFmpeg
+ * binary is required.
  */
 /**
  * Quality/speed trade-off for time-stretching (tempo/pitch) operations.
@@ -148,6 +151,186 @@ object PcmProcessor {
     fun conformSampleRate(data: PcmData, sampleRate: Int): PcmData {
         if (data.sampleRate == sampleRate) return data
         return resample(data, sampleRate.toFloat() / data.sampleRate)
+    }
+
+    /**
+     * Offline spectral subtraction using a noise profile measured from the
+     * beginning of the recording. The first [profileDurationMs] milliseconds
+     * should contain only the noise to be removed (room tone, fan, hiss, etc.).
+     *
+     * One shared mask is derived from all channels and applied to each channel,
+     * preserving the stereo image. This is conventional DSP, not an AI model.
+     * The first profile interval must contain noise-only audio. [reductionDb]
+     * controls the subtraction strength (0 = exact passthrough).
+     */
+    fun spectralDenoise(
+        data: PcmData,
+        reductionDb: Float = 12f,
+        profileDurationMs: Int = 500,
+        onProgress: (Float) -> Unit = {}
+    ): PcmData {
+        require(data.channels in 1..8) { "Unsupported channel count: ${data.channels}" }
+        require(data.sampleRate > 0) { "Invalid sample rate" }
+        require(data.samples.size % data.channels == 0) { "Interleaved PCM is not frame aligned" }
+
+        val strength = reductionDb.coerceIn(0f, 24f)
+        if (strength <= 0.01f || data.samples.isEmpty()) {
+            onProgress(1f)
+            return data
+        }
+
+        val frameCount = data.samples.size / data.channels
+        val fftSize = 2048
+        val hop = 512
+        val half = fftSize / 2
+        val fft = Fft(fftSize)
+        val window = FloatArray(fftSize) { i ->
+            (0.5 - 0.5 * cos(2.0 * PI * i / (fftSize - 1))).toFloat()
+        }
+        val frameTotal = ((frameCount + hop - 1) / hop + 1).coerceAtLeast(1)
+        val profileFrames = ((profileDurationMs.coerceIn(100, 2000) * data.sampleRate) / 1000 / hop)
+            .coerceIn(1, frameTotal)
+        val noiseProfile = FloatArray(fftSize / 2 + 1)
+        val real = Array(data.channels) { FloatArray(fftSize) }
+        val imag = Array(data.channels) { FloatArray(fftSize) }
+
+        fun loadFrame(frameIndex: Int) {
+            val start = frameIndex * hop - half
+            for (channel in 0 until data.channels) {
+                val r = real[channel]
+                val im = imag[channel]
+                r.fill(0f)
+                im.fill(0f)
+                for (i in 0 until fftSize) {
+                    val sourceFrame = start + i
+                    if (sourceFrame in 0 until frameCount) {
+                        r[i] = data.samples[sourceFrame * data.channels + channel] * window[i]
+                    }
+                }
+                fft.transform(r, im)
+            }
+        }
+
+        // Estimate the average spectrum from the leading noise-only region.
+        for (frame in 0 until profileFrames) {
+            loadFrame(frame)
+            for (bin in noiseProfile.indices) {
+                var magnitude = 0.0
+                for (channel in 0 until data.channels) {
+                    magnitude += hypot(
+                        real[channel][bin].toDouble(),
+                        imag[channel][bin].toDouble()
+                    )
+                }
+                noiseProfile[bin] += (magnitude / data.channels).toFloat()
+            }
+        }
+        val profileDivisor = profileFrames.toFloat()
+        for (bin in noiseProfile.indices) noiseProfile[bin] /= profileDivisor
+
+        // A small frequency-domain smoothing of the estimated noise floor.
+        val smoothedNoise = FloatArray(noiseProfile.size)
+        for (bin in noiseProfile.indices) {
+            var sum = 0f
+            var count = 0
+            for (k in (bin - 2).coerceAtLeast(0)..(bin + 2).coerceAtMost(noiseProfile.lastIndex)) {
+                sum += noiseProfile[k]
+                count++
+            }
+            smoothedNoise[bin] = sum / count
+        }
+
+        val mask = FloatArray(noiseProfile.size)
+        val smoothMask = FloatArray(noiseProfile.size)
+        val previousMask = FloatArray(noiseProfile.size) { 1f }
+        val output = FloatArray(data.samples.size)
+        val weightSum = FloatArray(frameCount)
+        val subtraction = 0.70f + 0.08f * strength
+        val floorGain = 10.0.pow(-strength / 20.0).toFloat().coerceIn(0.04f, 1f)
+        val epsilon = 1e-10f
+
+        for (frame in 0 until frameTotal) {
+            loadFrame(frame)
+            for (bin in mask.indices) {
+                var magnitude = 0.0
+                for (channel in 0 until data.channels) {
+                    magnitude += hypot(
+                        real[channel][bin].toDouble(),
+                        imag[channel][bin].toDouble()
+                    )
+                }
+                val current = (magnitude / data.channels).toFloat()
+                val signalPower = current * current
+                val noisePower = smoothedNoise[bin] * smoothedNoise[bin]
+                val raw = if (signalPower <= epsilon) floorGain else {
+                    sqrt(((signalPower - subtraction * noisePower) / signalPower).coerceAtLeast(0f))
+                        .coerceIn(floorGain, 1f)
+                }
+                mask[bin] = raw
+            }
+
+            // Smooth across adjacent bins to reduce musical-noise artifacts.
+            for (bin in mask.indices) {
+                var sum = 0f
+                var count = 0
+                for (k in (bin - 2).coerceAtLeast(0)..(bin + 2).coerceAtMost(mask.lastIndex)) {
+                    sum += mask[k]
+                    count++
+                }
+                val frequencySmoothed = sum / count
+                // Fast attenuation, slower release: avoid pumping between frames.
+                smoothMask[bin] = if (frequencySmoothed < previousMask[bin]) {
+                    frequencySmoothed * 0.78f + previousMask[bin] * 0.22f
+                } else {
+                    frequencySmoothed * 0.28f + previousMask[bin] * 0.72f
+                }.coerceIn(floorGain, 1f)
+                previousMask[bin] = smoothMask[bin]
+            }
+
+            // Apply a single linked mask to every channel, then overlap-add.
+            val start = frame * hop - half
+            for (channel in 0 until data.channels) {
+                val r = real[channel]
+                val im = imag[channel]
+                for (bin in smoothMask.indices) {
+                    val gain = smoothMask[bin]
+                    r[bin] *= gain
+                    im[bin] *= gain
+                    if (bin != 0 && bin != fftSize / 2) {
+                        val mirror = fftSize - bin
+                        r[mirror] *= gain
+                        im[mirror] *= gain
+                    }
+                }
+                fft.inverse(r, im)
+                for (i in 0 until fftSize) {
+                    val targetFrame = start + i
+                    if (targetFrame in 0 until frameCount) {
+                        val w = window[i]
+                        output[targetFrame * data.channels + channel] += r[i] * w
+                    }
+                }
+            }
+            for (i in 0 until fftSize) {
+                val targetFrame = start + i
+                if (targetFrame in 0 until frameCount) {
+                    val w = window[i]
+                    weightSum[targetFrame] += w * w
+                }
+            }
+            if (frame % 8 == 0 || frame == frameTotal - 1) {
+                onProgress((frame + 1f) / frameTotal)
+            }
+        }
+
+        for (frame in 0 until frameCount) {
+            val weight = weightSum[frame].coerceAtLeast(1e-6f)
+            for (channel in 0 until data.channels) {
+                val index = frame * data.channels + channel
+                output[index] = (output[index] / weight).coerceIn(-1f, 1f)
+            }
+        }
+        return data.copy(samples = output)
     }
 
     /**
