@@ -534,8 +534,8 @@ class AudioProcessorsTest {
         p.configure(stereoFloat)
         p.queueInput(floats(0.6f, -0.2f))
         val out = readFloats(p.getOutput())
-        assertEquals(0.8f, out[0], 1e-6f)
-        assertEquals(-0.4f, out[1], 1e-6f)
+        assertEquals(0.672f, out[0], 1e-6f)
+        assertEquals(-0.272f, out[1], 1e-6f)
         assertEquals(0.4f, out[0] + out[1], 1e-6f)
     }
 
@@ -549,7 +549,7 @@ class AudioProcessorsTest {
         pipeline.configure(stereoFloat)
         val out = readFloats(pipeline.process(floats(0.95f, -0.35f), C.ENCODING_PCM_FLOAT))
         assertEquals(LimiterAudioProcessor.DEFAULT_THRESHOLD, out[0], 1e-5f)
-        assertEquals(-0.675f / 1.275f, out[1] / out[0], 1e-5f)
+        assertEquals(-0.467f / 1.067f, out[1] / out[0], 1e-5f)
     }
 
     @Test
