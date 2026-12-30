@@ -22,6 +22,9 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
     val hiResOutputEnabled = container.settingsRepository.hiResOutputEnabled
     val headroomDb = container.settingsRepository.headroomDb
     val headroomEnabled = container.settingsRepository.headroomEnabled
+    val masteringEnabled = container.settingsRepository.masteringEnabled
+    val masteringThresholdDb = container.settingsRepository.masteringThresholdDb
+    val masteringRatio = container.settingsRepository.masteringRatio
 
     fun setAmoled(enabled: Boolean) {
         viewModelScope.launch { container.settingsRepository.setAmoledTheme(enabled) }
@@ -57,5 +60,17 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
 
     fun setHeadroomEnabled(enabled: Boolean) {
         viewModelScope.launch { container.settingsRepository.setHeadroomEnabled(enabled) }
+    }
+
+    fun setMasteringEnabled(enabled: Boolean) {
+        viewModelScope.launch { container.settingsRepository.setMasteringEnabled(enabled) }
+    }
+
+    fun setMasteringThresholdDb(value: Float) {
+        viewModelScope.launch { container.settingsRepository.setMasteringThresholdDb(value) }
+    }
+
+    fun setMasteringRatio(value: Float) {
+        viewModelScope.launch { container.settingsRepository.setMasteringRatio(value) }
     }
 }
