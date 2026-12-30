@@ -29,6 +29,22 @@ class AiDspTest {
     }
 
     @Test
+    fun classicEnhancer_linkedStereoPreservesChannelBalance() {
+        val enhancer = ClassicEnhancer()
+        val stereo = FloatArray(4096 * 2) { index ->
+            if (index % 2 == 0) 0.10f else 0.20f
+        }
+
+        val output = enhancer.enhanceInterleaved(stereo, 2)
+
+        for (frame in 0 until output.size / 2) {
+            val left = output[frame * 2]
+            val right = output[frame * 2 + 1]
+            assertEquals("linked gain must preserve L/R ratio", 2f, right / left, 1e-4f)
+        }
+    }
+
+    @Test
     fun classicEnhancer_tamesHotSignalWithoutHardClipping() {
         val e = ClassicEnhancer()
         val samples = FloatArray(4096) { 0.98f }
