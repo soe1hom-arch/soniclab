@@ -6,19 +6,16 @@
 package com.soniclab.core.model
 
 /**
- * Smart audio preset. Band gains are in millibels (like the Android Equalizer API),
- * keyed by the equalizer band index. Extra settings drive BassBoost/Virtualizer/etc.
+ * Tonal audio preset. Band gains are in millibels (mB), keyed by the
+ * equalizer band index. Presets own EQ, bass, and base gain only; spatial,
+ * reverb, balance, and pitch remain separate user-controlled effect sections.
  */
 data class Preset(
     val id: String,
     val name: String,
     val bandGainsMb: Map<Int, Int> = emptyMap(),
     val bassStrength: Short = 0,
-    val virtualizerStrength: Short = 0,
     val loudnessBoostDb: Float = 0f,
-    val stereoWidth: Float = 1f,
-    val reverbEnabled: Boolean = false,
-    val echoEnabled: Boolean = false,
     val isCustom: Boolean = false
 ) {
     companion object {
@@ -33,9 +30,9 @@ data class Preset(
             Preset("studio", "Studio Monitor", mapOf(0 to 0, 1 to 0, 2 to 0, 3 to 0, 4 to 0, 5 to 0, 6 to 0, 7 to 0, 8 to 0, 9 to 0)),
             Preset("bass_clean", "Bass Clean", mapOf(0 to 220, 1 to 220, 2 to 160, 3 to 90, 4 to 40, 5 to 0, 6 to 0, 7 to 0, 8 to 0, 9 to 0), bassStrength = 160),
             Preset("vocal_boost", "Vocal Boost", mapOf(0 to -50, 1 to -30, 2 to 0, 3 to 80, 4 to 150, 5 to 180, 6 to 120, 7 to 50, 8 to -30, 9 to -50)),
-            Preset("cinema", "Cinema", mapOf(0 to 150, 1 to 120, 2 to 60, 3 to 0, 4 to 60, 5 to 100, 6 to 150, 7 to 150, 8 to 100, 9 to 50), reverbEnabled = true),
-            // Gaming: V-shape imersif dengan mid sedikit diturunkan + virtualizer ringan.
-            Preset("gaming", "Gaming", mapOf(0 to 180, 1 to 180, 2 to 130, 3 to 60, 4 to -40, 5 to -40, 6 to 60, 7 to 130, 8 to 180, 9 to 180), virtualizerStrength = 180),
+            // Cinema/Gaming/Jazz are tonal curves; spatial and room effects remain independent.
+            Preset("cinema", "Cinema", mapOf(0 to 150, 1 to 120, 2 to 60, 3 to 0, 4 to 60, 5 to 100, 6 to 150, 7 to 150, 8 to 100, 9 to 50)),
+            Preset("gaming", "Gaming", mapOf(0 to 180, 1 to 180, 2 to 130, 3 to 60, 4 to -40, 5 to -40, 6 to 60, 7 to 130, 8 to 180, 9 to 180)),
             Preset("podcast", "Podcast", mapOf(0 to -150, 1 to -80, 2 to 0, 3 to 100, 4 to 150, 5 to 130, 6 to 60, 7 to 0, 8 to -80, 9 to -150)),
             // Car Audio: bass kuat + mid naik (mengalahkan noise jalan), treble dijaga agar tidak tajam.
             Preset("car_audio", "Car Audio", mapOf(0 to 200, 1 to 200, 2 to 170, 3 to 80, 4 to 60, 5 to 90, 6 to 140, 7 to 110, 8 to 60, 9 to 0), bassStrength = 180),
@@ -46,7 +43,7 @@ data class Preset(
             // Preset baru
             Preset("bass_vocal", "Bass + Vokal", mapOf(0 to 180, 1 to 170, 2 to 120, 3 to 60, 4 to 0, 5 to 60, 6 to 130, 7 to 110, 8 to 30, 9 to 0), bassStrength = 150),
             Preset("acoustic", "Acoustic", mapOf(0 to 80, 1 to 60, 2 to 30, 3 to 30, 4 to 0, 5 to 30, 6 to 60, 7 to 80, 8 to 60, 9 to 30)),
-            Preset("jazz", "Jazz", mapOf(0 to 150, 1 to 120, 2 to 60, 3 to 0, 4 to -30, 5 to 0, 6 to 60, 7 to 80, 8 to 120, 9 to 60), reverbEnabled = true)
+            Preset("jazz", "Jazz", mapOf(0 to 150, 1 to 120, 2 to 60, 3 to 0, 4 to -30, 5 to 0, 6 to 60, 7 to 80, 8 to 120, 9 to 60))
         )
     }
 }
