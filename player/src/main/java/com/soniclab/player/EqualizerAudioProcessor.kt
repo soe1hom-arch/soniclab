@@ -25,13 +25,19 @@ class EqualizerAudioProcessor : PcmAudioProcessor() {
     var bandGainsDb: FloatArray = FloatArray(BAND_COUNT)
 
     private var cachedGains = FloatArray(BAND_COUNT) { Float.NaN }
-    private var coeffs = Array(BAND_COUNT) { FloatArray(5) }
+    private var coeffs = Array(BAND_COUNT) { identityCoefficients() }
+    private var targetCoeffs = Array(BAND_COUNT) { identityCoefficients() }
+    private var coeffSteps = Array(BAND_COUNT) { FloatArray(5) }
+    private var smoothingFramesRemaining = 0
     private var state = FloatArray(0)
 
     override fun isEffectActive(): Boolean {
         val gains = bandGainsDb
-        for (g in gains) if (g != 0f) return true
-        return false
+        for (i in gains.indices) {
+            if (gains[i] != 0f || gains[i] != cachedGains[i]) return true
+        }
+        // Continue processing briefly while coefficients ramp back to flat.
+        return smoothingFramesRemaining > 0
     }
 
     override fun onFormatChanged() {
@@ -45,13 +51,18 @@ class EqualizerAudioProcessor : PcmAudioProcessor() {
     private fun resetState() {
         cachedGains = FloatArray(BAND_COUNT) { Float.NaN }
         state = FloatArray(inputChannels * BAND_COUNT * 4)
-        updateCoeffs()
+        coeffs = Array(BAND_COUNT) { identityCoefficients() }
+        targetCoeffs = Array(BAND_COUNT) { identityCoefficients() }
+        coeffSteps = Array(BAND_COUNT) { FloatArray(5) }
+        smoothingFramesRemaining = 0
+        updateCoeffs(immediate = true)
     }
 
     override fun processSamples(input: FloatArray, frames: Int): FloatArray {
         updateCoeffs()
         val ch = inputChannels.coerceAtLeast(1)
         for (i in input.indices) {
+            if (i % ch == 0) advanceCoefficients()
             val base = (i % ch) * (BAND_COUNT * 4)
             var x = input[i]
             for (b in 0 until BAND_COUNT) {
@@ -73,9 +84,9 @@ class EqualizerAudioProcessor : PcmAudioProcessor() {
         return input
     }
 
-    private fun updateCoeffs() {
+    private fun updateCoeffs(immediate: Boolean = false) {
         val gains = bandGainsDb
-        var changed = false
+        var changed = immediate
         for (b in 0 until BAND_COUNT) {
             if (gains[b] != cachedGains[b]) {
                 changed = true
@@ -83,11 +94,38 @@ class EqualizerAudioProcessor : PcmAudioProcessor() {
             }
         }
         if (!changed) return
+
+        val rampFrames = smoothingFrameCount()
         for (b in 0 until BAND_COUNT) {
             cachedGains[b] = gains[b]
-            coeffs[b] = peakingCoeffs(sampleRateHz, CENTER_FREQS[b], gains[b].coerceIn(-15f, 15f))
+            val target = peakingCoeffs(sampleRateHz, CENTER_FREQS[b], gains[b].coerceIn(-15f, 15f))
+            targetCoeffs[b] = target
+            for (i in target.indices) {
+                coeffSteps[b][i] = if (immediate) 0f else
+                    (target[i] - coeffs[b][i]) / rampFrames.toFloat()
+                if (immediate) coeffs[b][i] = target[i]
+            }
+        }
+        smoothingFramesRemaining = if (immediate) 0 else rampFrames
+    }
+
+    private fun advanceCoefficients() {
+        if (smoothingFramesRemaining <= 0) return
+        for (band in 0 until BAND_COUNT) {
+            for (i in 0 until 5) coeffs[band][i] += coeffSteps[band][i]
+        }
+        smoothingFramesRemaining--
+        if (smoothingFramesRemaining == 0) {
+            for (band in 0 until BAND_COUNT) {
+                System.arraycopy(targetCoeffs[band], 0, coeffs[band], 0, 5)
+            }
         }
     }
+
+    private fun smoothingFrameCount(): Int =
+        (sampleRateHz * PARAMETER_SMOOTHING_MS / 1000f).toInt().coerceAtLeast(1)
+
+    private fun identityCoefficients() = floatArrayOf(1f, 0f, 0f, 0f, 0f)
 
     private fun peakingCoeffs(fs: Int, fc: Float, gainDb: Float): FloatArray {
         val a = 10f.pow(gainDb / 40f)
@@ -112,5 +150,6 @@ class EqualizerAudioProcessor : PcmAudioProcessor() {
             31.25f, 62.5f, 125f, 250f, 500f, 1000f, 2000f, 4000f, 8000f, 16000f
         )
         private const val BAND_Q = 0.71f
+        private const val PARAMETER_SMOOTHING_MS = 20f
     }
 }
